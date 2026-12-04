@@ -2,6 +2,8 @@
 
 > Hafta 2 koduna başlamadan önce system design dokümanında cevaplanacak sorular.
 > Cevaplanan her soru System Design dokümanına ve gerekiyorsa bir ADR'ye taşınır, buradan silinir.
+>
+> Taslak mimari ve önerilen cevaplar: [SYSTEM_DESIGN §2](SYSTEM_DESIGN.md#2-taslak-mimari) · özet tablo [§2.8](SYSTEM_DESIGN.md#28-açık-sorular-ve-önerilen-cevaplar). Soru 1–2 taslak mimaride önerilen biçimde cevaplandı (§2.2, §2.4), kesinleşmesi bekleniyor.
 
 ## Veri akışı ve sözleşmeler
 

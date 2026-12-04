@@ -2,7 +2,7 @@
 
 | Alan | Değer |
 |---|---|
-| **Durum** | Taslak — Bölüm 1 (Gereksinimler) kabul edildi; Bölüm 2+ yazılıyor |
+| **Durum** | Bölüm 1 (Gereksinimler) kabul edildi · Bölüm 2 (Taslak Mimari) tartışmaya açık |
 | **İlişkili** | [RFC-0001](RFC.md) (neden), [PLAN.md](../PLAN.md) (ne zaman), [ADR İndeksi](decisions/README.md) |
 
 > RFC sistemin **neden** böyle tasarlandığını anlatır; bu doküman **nasıl çalıştığını** anlatır: hangi süreç neyi okuyup neyi yazar, veri nasıl akar, zaman nasıl işler, bir şey bozulursa ne olur.
@@ -111,11 +111,179 @@ Proje 8 haftalık planın ötesinde geliştirilecek. Aşağıdakiler bilinçli o
 
 ---
 
-## Sonraki bölümler (yazılacak)
+## 2. Taslak Mimari
 
-2. Bileşenler ve süreçler
-3. Veri akışları (örnek: "BTC fiyatı değişti", "müşteri 0,5 BTC çekti")
-4. Olay formatları ve veri modeli
-5. Zaman modeli: canlı mod ve replay
-6. Hesaplama sıklığı: anlık, periyodik
-7. Hata senaryoları
+> **Durum: Taslak — tartışmaya açık.** Bu bölüm, gereksinimlerden yola çıkarak önerilen ilk mimaridir. Henüz kesinleşmiş karar değildir; §2.8'deki açık sorular cevaplandıkça ve ilgili ADR'ler yazıldıkça güncellenecektir.
+
+Olay güdümlü tek kod tabanı, ayrı süreçler. PostgreSQL defteri **tek doğruluk kaynağıdır**; Redis Streams olayları taşır. Darboğaz kriz replay'inde defter yazımıdır (~1.000 olay/sn), çözüm gruplu commit. AI agent yalnızca okur ve önerir.
+
+### 2.1 Genel bakış
+
+```mermaid
+flowchart LR
+    subgraph SRC["Kaynaklar"]
+        EX["Binance · OKX<br/>canlı fiyat + emir defteri"]
+        AR[("data.binance.vision arşivi<br/>+ senaryo YAML")]
+    end
+
+    subgraph PROD["Olay üreticileri"]
+        ING["ingest<br/>çoklu kaynak medyanı,<br/>sapan kaynağı eler"]
+        SIM["simulator<br/>normal gün + kriz senaryoları"]
+    end
+
+    subgraph RS["Redis Streams"]
+        P[["prices"]]
+        T[["transfers"]]
+        TR[["trades<br/>(yalnızca house'a karşı)"]]
+        M[["metrics"]]
+        B[["breaches"]]
+    end
+
+    LW["ledger-writer<br/>olay → yevmiye,<br/>idempotent, gruplu commit"]
+    PG[("PostgreSQL<br/>defter + metrik / ihlal /<br/>not geçmişi")]
+    RE["risk-engine<br/>TL değerleme, anlık metrikler,<br/>periyodik VaR/ES ve stres"]
+    LE["limit-engine<br/>yeşil / sarı / kırmızı,<br/>ihlal + aksiyon önerisi"]
+    AG["AI agent<br/>sadece okur, not yazar"]
+    API["api (FastAPI)<br/>okuma uçları + SSE"]
+    UI["dashboard (Next.js)<br/>izleme + insan onayı"]
+
+    EX --> ING --> P
+    AR -. "yalnızca replay" .-> SIM
+    SIM -. "replay'de fiyatlar" .-> P
+    SIM --> T
+    SIM --> TR
+    T --> LW
+    TR --> LW
+    LW --> PG
+    LW -. "COMMIT sonrası haber" .-> RE
+    P --> RE
+    PG --> RE
+    RE --> M --> LE
+    LE --> B -- "kırmızı ihlal" --> AG
+    AG -- "salt-okunur araçlar" --> API
+    PG --> API
+    M --> API
+    API <--> UI
+
+    classDef truth fill:#fde68a,stroke:#92400e,color:#111;
+    classDef stream fill:#e0f2fe,stroke:#0369a1,color:#111;
+    class PG truth;
+    class P,T,TR,M,B stream;
+```
+
+Kesikli oklar: yalnızca replay modunda kullanılan yollar ve henüz açık soru olan bildirim mekanizması (§2.8, soru 4).
+
+**Ana prensip:** Canlı mod ile replay modu arasındaki **tek fark olayların kaynağıdır** (canlıda fiyatları `ingest`, replay'de `simulator` yayınlar). Akışlardan sonraki her şey iki modda da aynı koddur. Böylece FTX replay'inde test edilen şey, canlıda çalışacak kodun kendisidir ve simülasyon için ayrı bir sistem yazılmaz.
+
+### 2.2 Bileşenler
+
+| Süreç | Ne okur | Ne yapar | Ne yazar |
+|---|---|---|---|
+| `ingest` | Binance/OKX API | Fiyatları çeker, medyanını alır, sapan kaynağı eler; emir defteri derinliği | `prices` |
+| `simulator` | Arşiv + senaryo YAML | Normal gün transfer/işlem olayları; kriz senaryolarında davranış şokları; replay'de tarihsel fiyatlar | `prices`, `transfers`, `trades` |
+| `ledger-writer` | `transfers`, `trades` | Olayı yevmiye kaydına çevirir; idempotency kontrolü; gruplu commit | Postgres (defter) |
+| `risk-engine` | `prices` + Postgres | TL değerleme, anlık metrikler, periyodik VaR/ES ve stres | `metrics` + Postgres |
+| `limit-engine` | `metrics` | Eşikleri kontrol eder; durum değişince ihlal ve aksiyon önerisi üretir | `breaches` + Postgres |
+| AI agent | `breaches` | *Neden → Etki → Öneri* notu yazar; **veritabanı erişimi yoktur**, araçları yalnızca api'nin salt-okunur uçlarıdır | api üzerinden not |
+| `api` | Postgres + akışlar | Okuma uçları ve SSE ile canlı yayın; insan onayı kayıtları | Postgres (onay/ret) |
+| `dashboard` | `api` | Risk ekibinin ekranı; onay/ret buradan verilir | — |
+
+Altyapı: **PostgreSQL** (kalıcı gerçek) ve **Redis** (olay akışı, son fiyatlar). Agent'ın veritabanına hiç bağlanmaması, "agent aksiyon almaz" kuralını (NFR-9) bir sözden çıkarıp tasarımın kendisine yerleştirir.
+
+### 2.3 Örnek akışlar
+
+**Akış A — BTC fiyatı %5 düştü (canlı mod)**
+
+1. `ingest`: 3 kaynaktan BTC fiyatı; medyan 3.325.000 TL, sapma yok → `prices`.
+2. `risk-engine`: son fiyatı günceller; deftere dokunmaz.
+3. TL değerleme: house'taki 10 BTC 35,0 → 33,25 mn TL; özsermaye 77,75 → 76,0 mn TL. Müşterilerin 300 BTC'si özsermayeyi etkilemez (o risk müşterinindir).
+4. Anlık metrikler (net pozisyon, en büyük pay, HHI) → `metrics`.
+5. `limit-engine`: eşikleri kontrol eder; renk değişmediyse olay üretmez.
+6. `dashboard`: api SSE ile yeni rakamları alır; uçtan uca < 2 sn.
+
+**Akış B — Müşteri 0,5 BTC çekti (canlı veya replay, aynı yol)**
+
+```mermaid
+sequenceDiagram
+    participant SIM as simulator
+    participant T as transfers
+    participant LW as ledger-writer
+    participant PG as PostgreSQL
+    participant RE as risk-engine
+    participant LE as limit-engine
+    participant UI as dashboard
+
+    SIM->>T: withdrawal (event_id w-1842, event_time)
+    T->>LW: olay teslim edilir
+    LW->>PG: idempotency_key sim:w-1842 var mı?
+    PG-->>LW: yok
+    LW->>PG: hot_wallet −0,5 BTC · customer_pool +0,5 BTC
+    Note over PG: COMMIT: trigger varlık bazında toplam = 0 doğrular
+    LW-->>RE: COMMIT sonrası haber (açık soru 4)
+    RE->>PG: yeni bakiyeleri okur
+    RE->>LE: LCR ve diğer metrikler (metrics)
+    LE-->>UI: eşik aşılmadıysa yalnızca rakamlar güncellenir
+```
+
+**Aynı olay tekrar gelirse** (Redis yeniden teslimi): aynı içerik → yazılmaz (`created=False`); farklı içerik → `IdempotencyConflictError` → dead-letter akışı, operatör incelemesi.
+
+### 2.4 Olay zarfı
+
+Her akıştaki her mesaj aynı zarfı taşır:
+
+| Alan | Açıklama |
+|---|---|
+| `event_id` | Kaynağın verdiği tekil kimlik |
+| `event_type` | `price_tick`, `deposit`, `withdrawal`, `internal_transfer`, `house_trade` … |
+| `event_time` | Olayın gerçekleştiği an; sistem saati **hiçbir zaman** kullanılmaz |
+| `source` | Olayı üreten (`ingest`, `sim`, …) |
+| `payload` | Olay tipine özgü içerik (tutarlar `Decimal`'ın string temsili) |
+
+`idempotency_key = source:event_id`
+
+### 2.5 Zaman modeli: canlı mod ve replay
+
+| | Canlı | Replay |
+|---|---|---|
+| Olay kaynağı | `ingest` + `simulator` (normal gün) | `simulator` + arşiv |
+| Saat | `event_time` ≈ şimdi | `event_time` = 2022 tarihi, 1 gün = 1 dk |
+| Yük | ~1 olay/sn | ~1.000 olay/sn (kriz günü) |
+| Defterden sonrası | aynı kod | aynı kod |
+| Tekrarlanabilir | hayır (canlı veri) | evet: aynı seed → aynı alarm zamanları |
+
+### 2.6 Hesaplama sıklığı (ADR-0002 taslağı)
+
+| Sıklık | Metrikler |
+|---|---|
+| **Her olayda** (< 2 sn) | TL değerleme ve özsermaye, net açık pozisyon, en büyük karşı taraf payı, HHI, stablecoin fiyatı, gecikmiş çekim kontrolü |
+| **Dakikada bir** | Kripto LCR (saate göre), slippage (emir defteri), EWMA volatilite güncellemesi |
+| **Saatte bir / talep üzerine** | Tarihsel ve parametrik VaR, ES, stres senaryoları (stres kaybı / özsermaye), what-if (yeni listeleme), haftalık yönetim raporu |
+
+Saatlerin tamamı `event_time`'a göredir: replay'de "saatte bir", simüle edilen saatte bir demektir.
+
+### 2.7 Hata durumları
+
+| Ne bozulur | Sistem ne yapar |
+|---|---|
+| Consumer çöker | Onaylanmamış olaylar Redis'ten yeniden teslim edilir; idempotency çift yazımı önler |
+| Aynı anahtar, farklı içerik | `IdempotencyConflictError` → dead-letter akışı, operatör inceler |
+| Redis verisi kaybolur | Postgres tek gerçektir; son fiyatlar ve durum yeniden kurulur |
+| Fiyat kaynağı durur | Fiyat bayat işaretlenir; ona dayanan metrik ve alarm da işaretli gösterilir |
+| Bir borsada sapma | Medyandan sapan kaynak elenir (ADR-0001) |
+| Replay geri kalır | Gruplu commit; replay saati ile olay zamanı arasındaki fark izlenir (NFR-6) |
+| Agent hatalı yorum yapar | Rakamlar sistemden gelir; agent'ın yazma ya da aksiyon yetkisi yoktur |
+
+### 2.8 Açık sorular ve önerilen cevaplar
+
+Aşağıdaki cevaplar öneridir; tartışılıp kabul edilince ilgili bölüme veya ADR'ye taşınır. Ayrıntılı soru listesi: [acik-tasarim-sorulari.md](acik-tasarim-sorulari.md).
+
+| # | Soru | Önerilen cevap |
+|---|---|---|
+| 1 | `risk-engine` ile `limit-engine` ayrı süreç mi? | Ayrı: limitler ve onay akışı zamanla büyük bir modül olur |
+| 2 | `trades` akışında ne taşınır? | Yalnızca borsanın kendi envanterine karşı işlemler; müşteriler arası işlem havuz modelinde bilançoyu değiştirmez |
+| 3 | Replay'de olay sırası ve determinizm nasıl korunur? | Zaman kesiti (`as_of`): her simüle dakika tamamen işlendikten sonra hesap yapılır |
+| 4 | `risk-engine` defterin değiştiğini nasıl öğrenir? | `ledger-writer` COMMIT sonrası haber olayı yayınlar; `risk-engine` bakiyeyi Postgres'ten okur |
+| 5 | Yoldaki para hangi hesapta durur? | `assets:in_transit:<lokasyon>`; beklenen süreler lokasyon config'inde |
+| 6 | `USDT/TRY` kuru nereden gelir? | Binance `USDTTRY` (canlı + arşiv); eksik aralıkta USD/TRY × USDT/USD |
+| 7 | Gruplu commit ne büyüklükte olur? | ~500 olay veya 200 ms, hangisi önce dolarsa |
+| 8 | Senaryo, limit ve lokasyonlar nerede tanımlanır? | `config/` altında YAML; kod değişmeden eklenir (NFR-13) |
