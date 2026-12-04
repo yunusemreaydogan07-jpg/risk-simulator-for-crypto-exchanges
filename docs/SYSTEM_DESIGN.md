@@ -119,59 +119,58 @@ Olay güdümlü tek kod tabanı, ayrı süreçler. PostgreSQL defteri **tek doğ
 
 ### 2.1 Genel bakış
 
+![Taslak mimari: bileşenler ve veri akışı](diagrams/mimari.svg)
+
+<details>
+<summary>Aynı diyagramın Mermaid sürümü (metin olarak düzenlenebilir; yerleşimi Mermaid otomatik yapar)</summary>
+
 ```mermaid
 flowchart LR
-    subgraph SRC["Kaynaklar"]
-        EX["Binance · OKX<br/>canlı fiyat + emir defteri"]
-        AR[("data.binance.vision arşivi<br/>+ senaryo YAML")]
-    end
-
-    subgraph PROD["Olay üreticileri"]
-        ING["ingest<br/>çoklu kaynak medyanı,<br/>sapan kaynağı eler"]
-        SIM["simulator<br/>normal gün + kriz senaryoları"]
-    end
+    EX["Binance · OKX<br/>canlı fiyat, emir defteri"]
+    AR[("data.binance.vision arşivi<br/>+ senaryo YAML")]
+    ING["ingest<br/>fiyat çeker, medyan alır,<br/>sapan kaynağı eler"]
+    SIM["simulator<br/>normal gün + kriz senaryoları;<br/>replay'de fiyatı da yayınlar"]
 
     subgraph RS["Redis Streams"]
         P[["prices"]]
-        T[["transfers"]]
-        TR[["trades<br/>(yalnızca house'a karşı)"]]
-        M[["metrics"]]
-        B[["breaches"]]
+        T[["transfers<br/>yatırma · çekme · iç transfer"]]
+        TR[["trades<br/>yalnızca house'a karşı"]]
     end
 
-    LW["ledger-writer<br/>olay → yevmiye,<br/>idempotent, gruplu commit"]
-    PG[("PostgreSQL<br/>defter + metrik / ihlal /<br/>not geçmişi")]
     RE["risk-engine<br/>TL değerleme, anlık metrikler,<br/>periyodik VaR/ES ve stres"]
+    PG[("PostgreSQL<br/>defter + metrik, ihlal<br/>ve not geçmişi")]
+    LW["ledger-writer<br/>olay → yevmiye,<br/>idempotent, gruplu commit"]
     LE["limit-engine<br/>yeşil / sarı / kırmızı,<br/>ihlal + aksiyon önerisi"]
-    AG["AI agent<br/>sadece okur, not yazar"]
+    AG["AI agent<br/>kırmızıda not yazar"]
     API["api (FastAPI)<br/>okuma uçları + SSE"]
     UI["dashboard (Next.js)<br/>izleme + insan onayı"]
 
-    EX --> ING --> P
-    AR -. "yalnızca replay" .-> SIM
-    SIM -. "replay'de fiyatlar" .-> P
+    EX --> ING
+    AR -.-> SIM
+    ING --> P
     SIM --> T
     SIM --> TR
+    SIM -.-> P
+    P --> RE
     T --> LW
     TR --> LW
     LW --> PG
-    LW -. "COMMIT sonrası haber" .-> RE
-    P --> RE
     PG --> RE
-    RE --> M --> LE
-    LE --> B -- "kırmızı ihlal" --> AG
-    AG -- "salt-okunur araçlar" --> API
-    PG --> API
-    M --> API
+    RE -- "metrics akışı" --> LE
+    LE -- "kırmızı ihlal" --> AG
+    AG <--> API
+    PG -- "okur" --> API
     API <--> UI
 
     classDef truth fill:#fde68a,stroke:#92400e,color:#111;
     classDef stream fill:#e0f2fe,stroke:#0369a1,color:#111;
     class PG truth;
-    class P,T,TR,M,B stream;
+    class P,T,TR stream;
 ```
 
-Kesikli oklar: yalnızca replay modunda kullanılan yollar ve henüz açık soru olan bildirim mekanizması (§2.8, soru 4).
+</details>
+
+Kesikli oklar yalnızca replay modunda kullanılan yolları gösterir. `ledger-writer`'ın `risk-engine`'e defter değişikliğini nasıl haber vereceği henüz açık sorudur (§2.8, soru 4), bu yüzden diyagramda ok olarak yer almaz.
 
 **Ana prensip:** Canlı mod ile replay modu arasındaki **tek fark olayların kaynağıdır** (canlıda fiyatları `ingest`, replay'de `simulator` yayınlar). Akışlardan sonraki her şey iki modda da aynı koddur. Böylece FTX replay'inde test edilen şey, canlıda çalışacak kodun kendisidir ve simülasyon için ayrı bir sistem yazılmaz.
 
@@ -192,6 +191,8 @@ Altyapı: **PostgreSQL** (kalıcı gerçek) ve **Redis** (olay akışı, son fiy
 
 ### 2.3 Örnek akışlar
 
+![Örnek akışlar: BTC fiyatı düştü ve müşteri 0,5 BTC çekti](diagrams/akislar.svg)
+
 **Akış A — BTC fiyatı %5 düştü (canlı mod)**
 
 1. `ingest`: 3 kaynaktan BTC fiyatı; medyan 3.325.000 TL, sapma yok → `prices`.
@@ -202,6 +203,9 @@ Altyapı: **PostgreSQL** (kalıcı gerçek) ve **Redis** (olay akışı, son fiy
 6. `dashboard`: api SSE ile yeni rakamları alır; uçtan uca < 2 sn.
 
 **Akış B — Müşteri 0,5 BTC çekti (canlı veya replay, aynı yol)**
+
+<details>
+<summary>Akış B'nin sıra diyagramı (Mermaid)</summary>
 
 ```mermaid
 sequenceDiagram
@@ -224,6 +228,8 @@ sequenceDiagram
     RE->>LE: LCR ve diğer metrikler (metrics)
     LE-->>UI: eşik aşılmadıysa yalnızca rakamlar güncellenir
 ```
+
+</details>
 
 **Aynı olay tekrar gelirse** (Redis yeniden teslimi): aynı içerik → yazılmaz (`created=False`); farklı içerik → `IdempotencyConflictError` → dead-letter akışı, operatör incelemesi.
 
