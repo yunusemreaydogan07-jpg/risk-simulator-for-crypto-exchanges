@@ -1,0 +1,121 @@
+# System Design: DemoBorsa Risk Platformu
+
+| Alan | Değer |
+|---|---|
+| **Durum** | Taslak — Bölüm 1 (Gereksinimler) kabul edildi; Bölüm 2+ yazılıyor |
+| **İlişkili** | [RFC-0001](RFC.md) (neden), [PLAN.md](../PLAN.md) (ne zaman), [ADR İndeksi](decisions/README.md) |
+
+> RFC sistemin **neden** böyle tasarlandığını anlatır; bu doküman **nasıl çalıştığını** anlatır: hangi süreç neyi okuyup neyi yazar, veri nasıl akar, zaman nasıl işler, bir şey bozulursa ne olur.
+
+---
+
+## 1. Gereksinimler
+
+Etiketler: `[Hn]` = PLAN'daki hafta. `(yeni)` = PLAN/RFC'de olmayan, tasarım sırasında eklenen ve onay bekleyen madde.
+
+### 1.1 Fonksiyonel gereksinimler
+
+**FR-1 — Defter (ledger)**
+- **FR-1.1** Varlık hareketleri çift taraflı, orijinal birimde ve dengeli olarak kaydedilir: müşteri yatırma, müşteri çekme, lokasyonlar arası iç transfer, borsanın kendi envanterine (`house_inventory`) karşı alım-satım. `[H1–H2]`
+- **FR-1.2** Herhangi bir `event_time` anı için lokasyon × varlık bakiyeleri sorgulanabilir (`as_of` sorgusu). `[H2]`
+- **FR-1.3** Kayıtlar değiştirilmez; hatalar yalnızca ters kayıtla düzeltilir. `[H1]`
+- **FR-1.4** Yoldaki varlıklar ve gecikmiş çekimler: `(yeni)`
+  - Lokasyonlar arası her transfer (soğuk → sıcak, karşı taraftan geri çekim, mesai dışı bekleyen EFT) tamamlanana kadar "yolda" olarak ayrı izlenir ve erişilebilir likiditeye sayılmaz.
+  - Her lokasyon türü için beklenen tamamlanma süresi tanımlanır (ör. soğuk cüzdan ~6 saat, yurt dışı borsa ~30 dk).
+  - Beklenen süreyi aşan transfer **gecikmiş çekim** sinyali üretir. Bu sinyal LCR'ye (o para erişilemez sayılır), stres hesabına ve limit motoruna girdi olur.
+  - Gerekçe: FTX ve USDC/SVB krizlerinde bakiyeler çöküşe kadar doğru görünüyordu; ilk somut belirti paranın **gelmemesiydi**.
+
+**FR-2 — Piyasa verisi**
+- **FR-2.1** Canlı fiyatlar birden fazla borsadan alınır; medyan fiyat ve sapma kontrolü uygulanır. `[H2, ADR-0001]`
+- **FR-2.2** Bir varlığın fiyatı belirli bir süreden uzun güncellenmezse "bayat" olarak işaretlenir. `(yeni)`
+- **FR-2.3** Kriz dönemlerinin tarihsel fiyatları, delist edilmiş pariteler dahil (`FTT`, `LUNA`, `UST`), yerel önbellekten okunur. `[H2–H3]`
+- **FR-2.4** Anlık emir defteri derinliği alınır (slippage için). `[H2, H4]`
+- **FR-2.5** `USDT/TRY` kuru hem canlı hem tarihsel modda sağlanır. `[H2]`
+
+**FR-3 — Değerleme (mark-to-market)**
+- **FR-3.1** Herhangi bir `as_of` anı için lokasyon, varlık, karşı taraf ve toplam bazında TL değerleme üretilir; deftere yazılmaz. `[H2]`
+- **FR-3.2** Borsa özsermayesinin (`equity:house_inventory`) anlık TL değeri hesaplanır. `[H2]`
+
+**FR-4 — Simülatör**
+- **FR-4.1** Normal gün akışı: yatırma, çekme, iç transferler, house işlemleri. `[H3]`
+- **FR-4.2** Kriz senaryoları: FTX, LUNA/UST, USDC; tarihsel fiyatların üzerine davranış şokları eklenir (çekim çarpanı, karşı taraf hesabı dondurma, banka transferi durması). `[H3]`
+- **FR-4.3** Hız ayarı (ör. 1 gün = 1 dk). `[H3]`
+- **FR-4.4** Aynı senaryo ve aynı rastgelelik tohumu (seed) aynı olay dizisini üretir. `[H3]`
+
+**FR-5 — Risk metrikleri**
+- **FR-5.1** Piyasa: varlık bazında net açık pozisyon, %99 1 günlük tarihsel ve parametrik VaR, ES, EWMA volatilite. `[H4]`
+- **FR-5.2** Likidite: kripto LCR (erişim katmanlarına ve saate göre), emir defterinden slippage. `[H4]`
+- **FR-5.3** Karşı taraf: karşı taraf bazında maruziyet, en büyük karşı tarafın payı, HHI. `[H5]`
+- **FR-5.4** Stres: fiyat şoku, depeg, karşı taraf iflası ve banka tatili senaryolarının o anki bilanço üzerinde periyodik çalıştırılması; çıktı olarak kayıp ve **stres kaybı / özsermaye** oranı. `[H6]`
+- **FR-5.5** What-if: yeni bir coin veya karşı taraf eklenmesinin bilanço, yoğunlaşma ve LCR üzerindeki etkisi. `[H6]`
+
+**FR-6 — Limitler ve aksiyonlar**
+- **FR-6.1** Limitler YAML'da tanımlanır: metrik, yeşil/sarı/kırmızı eşikler, sorumlu kişi, aksiyon. `[H5]`
+- **FR-6.2** Limit durumu değiştiğinde bir ihlal olayı kaydedilir: zaman, metrik değeri, eşik, önceki ve yeni durum. `[H5]`
+- **FR-6.3** Aksiyonlar üretilir: uyarı, hedge önerisi, çekim yavaşlatma önerisi. `[H5]`
+- **FR-6.4** İnsan onayı gerektiren aksiyonlar onay/ret kaydıyla izlenir (kim, ne zaman, neden). `[H5, ADR-0004]`
+
+**FR-7 — AI risk agent'ı**
+- **FR-7.1** Agent yalnızca salt-okunur araçlarla veri okur (`get_exposure`, `get_limit_breach`, `get_price_history`, `get_news`). `[H7, ADR-0007]`
+- **FR-7.2** Kırmızı ihlalde *Neden → Etki → Öneri* formatında not yazar; nottaki rakamlar sistemden gelir. `[H7]`
+- **FR-7.3** Haftalık tek sayfalık yönetim kurulu raporu üretir. `[H7]`
+- **FR-7.4** Haberlere göre yeni stres senaryosu önerir. `[H7]`
+
+**FR-8 — API ve dashboard**
+- **FR-8.1** Bilanço, metrikler, limit durumları, alarm akışı ve agent notları API'den okunur. `[H4–H8]`
+- **FR-8.2** Dashboard değişiklikleri sayfayı yenilemeden canlı alır (SSE/WebSocket). `[H8]`
+
+**FR-9 — Backtest**
+- **FR-9.1** Kriz replay'i sonunda ölçülür: ilk sarı ve kırmızı alarm zamanı, çöküşten kaç saat önce olduğu, yanlış alarm sayısı, en kötü andaki maruziyet. `[H6]`
+- **FR-9.2** VaR backtest: gözlenen aşım sayısı beklenen aralıkla karşılaştırılır. `[H6]`
+- **FR-9.3** Sonuçlar `backtest/results.md` ve grafiklerle raporlanır. `[H6]`
+
+### 1.2 Fonksiyonel olmayan gereksinimler
+
+| ID | Gereksinim | Hedef (ölçülebilir) | Nasıl doğrulanır |
+|---|---|---|---|
+| **NFR-1** | Muhasebe doğruluğu | Her kayıtta ve tüm defterde varlık bazında `SUM(amount) = 0`; defterde `float` yok | Postgres trigger + pytest |
+| **NFR-2** | Tekrarlı teslimata dayanıklılık | Aynı olay kaç kez gelirse gelsin deftere bir kez yazılır; aynı anahtar ve farklı içerik reddedilir | Aynı olayı N kez gönderen test |
+| **NFR-3** | Replay determinizmi | Aynı senaryo + aynı seed → aynı olaylar, aynı alarm zamanları, aynı metrikler (risk katmanında `float` toleransı `1e-9`) | Replay'i iki kez çalıştırıp çıktıları karşılaştıran test |
+| **NFR-4** | Uçtan uca gecikme (canlı mod) | Fiyat olayından dashboard'a p95 `< 2 sn` (anlık metrikler için) | Olaya zaman damgası koyup dashboard'da ölçmek |
+| **NFR-5** | Metrik tazeliği | Anlık metrikler `< 2 sn`; VaR/ES ve stres en fazla 1 saat eski (bilanço zamanına göre); bayat fiyata dayanan metrik işaretlenir | Her metrik `as_of` ve hesaplanma zamanı taşır |
+| **NFR-6** | Replay süresi | 6 günlük FTX replay'i, 1 gün = 1 dk hızında ~6 dk içinde biter ve geri kalmaz; bunun için kriz günü hacminde ~1.000 olay/sn işlenebilmeli (bkz. §1.3) | Replay saati ile olay zamanı arasındaki gecikmeyi izlemek |
+| **NFR-7** | Hata sonrası toparlanma | Consumer çökerse kaldığı yerden devam eder, olay kaybetmez, çift yazmaz; Redis kaybolursa durum Postgres'ten yeniden kurulur | Consumer'ı ortasında öldürüp yeniden başlatan test |
+| **NFR-8** | Denetlenebilirlik | Her alarm, aksiyon, onay ve agent notu hangi `as_of` anına ve hangi fiyatlara dayandığını kaydeder | Alarm kaydından girdileri geri izlemek |
+| **NFR-9** | Yetki sınırı | Agent'ın yazma aracı yoktur; para hareketi niteliğindeki aksiyonlar insan onayı olmadan uygulanmaz | Araç listesi testi + onay akışı testi |
+| **NFR-10** | Sinyal kalitesi | Normal gün simülasyonunda yanlış alarm **haftada ≤ 3** | Normal gün simülasyonu üzerinde alarm sayımı |
+| **NFR-11** | Kurulum ve çalıştırma | `docker compose up` ile tek komutta açılır; laptopta çalışır (~8 GB RAM); replay internet olmadan çalışır (arşiv önbellekte) | Temiz makinede duman testi |
+| **NFR-12** | Gözlemlenebilirlik | Consumer gecikmesi (lag), son fiyatın yaşı ve işlenen olay sayısı görülebilir | API'de sağlık uç noktası |
+| **NFR-13** | Genişletilebilirlik | Yeni varlık, lokasyon/karşı taraf, stres senaryosu veya limit eklemek yapılandırma (YAML) değişikliğiyle yapılır, çekirdek kod değişmez; yeni bir risk metriği yalnızca kendi modülünü ekleyerek bağlanır | Yeni bir coin ve senaryoyu sadece config ile ekleyen test |
+
+### 1.3 Varsayımlar ve henüz açık olanlar
+
+- **Hacim:** DemoBorsa (~2 milyar TL müşteri varlığı, orta ölçekli Türk borsası) için:
+
+  | | Normal gün | Kriz günü (5×) |
+  |---|---:|---:|
+  | Müşteri yatırma/çekme | ~10.000 olay/gün | ~50.000 olay/gün |
+  | Canlı modda ortalama | ~0,1 olay/sn | ~0,6 olay/sn |
+  | Replay'de (1 gün = 1 dk, 1.440× hız) | ~170 olay/sn | **~830 olay/sn** |
+  | Fiyat olayları, replay'de (7 varlık, dakikalık mum) | ~170 olay/sn | ~170 olay/sn |
+
+  Sonuç: Canlı modda yük önemsiz; darboğaz **kriz replay'inde defter yazma hızıdır** (~1.000 olay/sn). Her olayı ayrı commit etmek sınırda kalır; gruplu commit gibi bir çözüm gerekir ([açık soru 8](acik-tasarim-sorulari.md)). İleride hacim 5–10 katına çıkarsa aynı soru büyüyerek geri gelir, bu yüzden yazma yolu baştan buna göre tasarlanır.
+- **İlk sürüm tek makinede çalışır, ama tek makineye kilitlenmez:** Bileşenler baştan ayrı süreçler olarak tasarlanır ve aralarında yalnızca olay akışı ve veritabanı üzerinden konuşur. İleride yatay ölçeklemeyi (ör. birden fazla consumer, ayrı risk worker'ları) engelleyecek bir karar alınmaz.
+- **Hedef rakamlar ilk sürüm içindir:** NFR-4, 6, 10, 11 ve yukarıdaki hacim rakamları kabul edildi; ölçüm sonuçlarına göre ilgili ADR'lerde güncellenebilir.
+
+### 1.4 Sonraki fazlar (şimdilik kapsamda değil)
+
+Proje 8 haftalık planın ötesinde geliştirilecek. Aşağıdakiler bilinçli olarak ertelendi; mimari bunları sonradan eklemeye izin verecek şekilde kurulur.
+
+- **Bakiye mutabakatı:** Defter bakiyesinin karşı tarafın bildirdiği bakiyeyle (banka ekstresi, saklama raporu, zincir üstü bakiye) periyodik karşılaştırılması. Ertelendi çünkü (1) FTX tipi krizlerde bakiye çöküşe kadar doğru görünür, asıl sinyal FR-1.4'teki gecikmiş çekimdir; (2) simülasyon ortamında hem defteri hem dış bakiyeyi aynı kaynak ürettiği için fark yalnızca yapay olarak eklenebilir. Gerçek veri kaynağı (ör. zincir üstü bakiye okuma) eklendiğinde anlamlı hâle gelir.
+
+---
+
+## Sonraki bölümler (yazılacak)
+
+2. Bileşenler ve süreçler
+3. Veri akışları (örnek: "BTC fiyatı değişti", "müşteri 0,5 BTC çekti")
+4. Olay formatları ve veri modeli
+5. Zaman modeli: canlı mod ve replay
+6. Hesaplama sıklığı: anlık, periyodik
+7. Hata senaryoları
