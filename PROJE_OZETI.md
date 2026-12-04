@@ -86,10 +86,10 @@ Bu sayede sistemin diğer parçaları bu mesajları dinleyip kendilerini anında
 ### 4.3 Maruziyet defteri (exposure ledger): sistemin kalbi
 Borsanın tüm varlık ve borçlarını tutan defter. **Çift taraflı kayıt** mantığıyla çalışır, yani muhasebedeki borç/alacak mantığı:
 
-> Ali 0,5 BTC çekti →
-> - Sıcak cüzdan: −0,5 BTC (varlık azaldı)
-> - Ali'ye borcumuz: −0,5 BTC (borç azaldı)
-> - Toplam her zaman dengede.
+> Müşteri 0,5 BTC çekti →
+> - `assets:hot_wallet` (Sıcak cüzdan): −0,5 BTC (varlık azaldı)
+> - `liabilities:customer_pool` (Müşteri borç havuzu): +0,5 BTC (borç hesapları negatif bakiye taşıdığı için +0,5 kaydı toplam müşteri borcumuzu 0,5 BTC azaltır)
+> - Kayıt toplamı: −0,5 + 0,5 = 0 BTC (defter her zaman sıfıra dengede).
 
 Bu defter sayesinde her an şunu sorabilirsin: "Şu an hangi karşı tarafta ne kadar paramız var, TL karşılığı ne, kime ne borçluyuz?"
 
@@ -144,10 +144,10 @@ Her metrik için eşikler tanımlarsın:
 
 **AI risk agent'ı:** Bir limit kırmızıya döndüğünde devreye girer. Sistemden rakamları çeker, son fiyat hareketlerine ve haberlere bakar, risk komitesine şöyle bir not yazar:
 
-> **Alarm:** Yurt dışı borsa maruziyeti kırmızı (%38).
-> **Neden:** Son 6 saatte o borsadan çekim yapılamıyor, token'ı %60 düştü, haberlerde iflas söylentisi var.
-> **Etki:** 5 milyon USDT risk altında; kaybedilirse LCR 1,2'den 0,9'a düşer.
-> **Öneri:** O borsaya yeni transfer durdurulmalı, mevcut bakiyenin çekilmesi denenmeli, likidite için soğuk cüzdandan 100 BTC sıcağa alınmalı.
+> **Alarm:** Yurt dışı borsa karşı taraf stres riski kırmızı (toplam varlığın %9,08'i, ancak borsa özsermayesinin **2,48 katı**).
+> **Neden:** Son 6 saatte o borsadan çekim yapılamıyor, FTT fiyatı %60 düştü, haberlerde iflas söylentisi var.
+> **Etki:** `5 milyon USDT + 25.000 FTT` (`192,50 mn TL`) risk altında; kaybedilirse borsa özsermayesi `+77,75 mn TL`'den `−114,75 mn TL` açığa, mesai dışı LCR ise `1,85`'ten `0,60` seviyesine düşer.
+> **Öneri:** O borsaya yeni transferler durdurulmalı, mevcut bakiyenin çekilmesi denenmeli, likidite için soğuk cüzdandan sıcağa BTC çekilmeli.
 
 Önemli: Agent **sadece öneri yazar, aksiyon almaz.** Rakamlar sistemden gelir, yorum agent'tan.
 
@@ -161,10 +161,10 @@ Her metrik için eşikler tanımlarsın:
 
 Mülakatta veya LinkedIn videosunda göstereceğin akış:
 
-1. **6 Kasım 2022, normal gün.** Dashboard yeşil. DemoBorsa'nın varlıklarının %15'i "FTX benzeri" yurt dışı borsada.
-2. **7 Kasım.** O borsanın token'ı düşmeye başlıyor. Yoğunlaşma metriği değişmiyor ama stres motorundaki "karşı taraf iflası" senaryosunun sonucu kötüleşiyor. **Sarı alarm.** Agent ilk notunu yazıyor.
-3. **8 Kasım.** O borsada çekimler yavaşlıyor. Sistem bunu likidite hesabına yansıtıyor. **Kırmızı alarm.** Limit motoru "yeni transferleri durdur" öneriyor. Agent komiteye aciliyet notu yazıyor.
-4. **11 Kasım.** O borsa iflas ediyor. Sen gösteriyorsun: "Sistemim 4 gün önce uyarmıştı. Eğer 7 Kasım'da önerilen aksiyon alınsaydı kayıp 5 milyon değil 1 milyon USDT olurdu."
+1. **6 Kasım 2022, normal gün.** Dashboard yeşil. DemoBorsa'nın varlıklarının **%9,08'i (`192,50 mn TL`: `5 milyon USDT + 25.000 FTT` — toplam varlık içinde küçük görünse de `77,75 mn TL`'lik borsa özsermayesinin `2,48 katı`)** "FTX benzeri" yurt dışı borsada.
+2. **7 Kasım.** O borsanın token'ı (`FTT`) düşmeye başlıyor. Toplam varlık bazlı ham yoğunlaşma eşiği (`%25`) tetiklenmiyor ama stres motorundaki `Stres Kaybı / Özsermaye` metriğinin sonucu kötüleşiyor. **Sarı alarm.** Agent ilk notunu yazıyor.
+3. **8 Kasım.** O borsada çekimler yavaşlıyor ve `5 milyon USDT + 25.000 FTT` (`192,50 mn TL`) maruziyetinin erişilebilirliği bozuluyor. Sistem bunu likidite (`LCR`) ve stres hesabına yansıtıyor. **Kırmızı alarm.** Limit motoru "yeni transferleri durdur" öneriyor. Agent komiteye aciliyet notu yazıyor.
+4. **11 Kasım.** O borsa iflas ediyor. Sen gösteriyorsun: "Sistemim 4 gün önce uyarmıştı. Eğer 7 Kasım'da önerilen aksiyon alınsaydı kayıp `192,50 mn TL` (`5 milyon USDT + 25.000 FTT`) yerine çok küçük bir kısmıyla sınırlandırılabilirdi."
 
 Aynı şeyi USDC depeg'i ve LUNA için de yaparsın.
 

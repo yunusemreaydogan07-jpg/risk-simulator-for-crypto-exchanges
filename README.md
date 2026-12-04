@@ -1,1 +1,43 @@
-# risk-simulator-for-crypto-exchanges
+# DemoBorsa — Kripto Borsaları İçin Gerçek Zamanlı Finansal Risk Platformu
+
+Hayali kripto borsası **DemoBorsa**'nın bireysel müşteri fraud'unu değil, kendi kurumsal finansal sağlığını (varlık-yükümlülük dengesi, likidite erişim hızı, karşı taraf yoğunlaşması ve net piyasa pozisyonu) gerçek zamanlı izleyen finansal risk ve bilanço simülatörüdür. Sistem, çift taraflı maruziyet defteri (`ledger/`) üzerinden limit ihlallerinde erken uyarı üretmek ve FTX, LUNA/UST ile USDC/SVB krizleri üzerinde geriye dönük test edilmek üzere tasarlanmıştır.
+
+---
+
+## Mevcut Durum
+
+- **Hafta 1 tamamlandı:** RFC v0 ([docs/RFC.md](docs/RFC.md)), [ADR-0003](docs/decisions/0003-ledger-tutarlilik-ve-degerleme.md), başlangıç bilançosu ([seed.yaml](seed.yaml)), PostgreSQL çift taraflı muhasebe defteri (`ledger/`) ve 14 entegrasyon testi (`tests/test_ledger.py`) hazır.
+- **Hafta 2–8 devam ediyor:** Redis Streams olay akışı ve canlı fiyat/değerleme servisi (Hafta 2), normal gün ve kriz simülatörü (Hafta 3), piyasa/likidite/karşı taraf/stres risk modülleri ve limit motoru (Hafta 4–6), salt-okunur AI risk agent'ı (Hafta 7) ve canlı `Next.js` risk terminali (Hafta 8) yol haritasına göre geliştiriliyor.
+
+---
+
+## Hızlı Başlangıç (Hafta 1)
+
+PostgreSQL ve Redis altyapısını ayağa kaldırıp başlangıç bilançosunu yüklemek ve entegrasyon testlerini çalıştırmak için:
+
+```bash
+# 1. PostgreSQL ve Redis servislerini başlat
+docker compose up -d
+
+# 2. Sanal ortamı oluştur ve bağımlılıkları kur
+uv venv .venv && uv pip install --python .venv/bin/python -e ".[dev]"
+
+# 3. Başlangıç bilançosunu (seed.yaml) idempotent olarak yükle
+.venv/bin/python -m ledger.seed_loader
+
+# 4. Çift taraflı defter entegrasyon testlerini çalıştır (14 test)
+.venv/bin/pytest -v
+```
+
+> **Not:** `ledger.seed_loader` varsayılan olarak `DATABASE_URL=postgresql://risk:riskpass@localhost:5432/demoborsa_risk` bağlantısını kullanır; `pytest` test paketi ise ana veritabanına dokunmadan izole `demoborsa_risk_test` veritabanı üzerinde çalışır.
+
+---
+
+## Dokümantasyon
+
+| Doküman | İçerik |
+|---|---|
+| [PROJE_OZETI.md](PROJE_OZETI.md) | Projenin kapsamı, bilanço mantığı, risk modülleri ve FTX replay hikâyesi |
+| [PLAN.md](PLAN.md) | 8 haftalık uygulama yol haritası, teknik yığın, klasör yapısı ve başarı ölçütleri |
+| [docs/RFC.md](docs/RFC.md) | RFC-0001 mimari tasarım dokümanı, Hafta 1 çekirdek kararları ve reddedilen alternatifler |
+| [docs/decisions/README.md](docs/decisions/README.md) | Mimari Karar Kayıtları (ADR) indeksi (`ADR-0001`–`ADR-0008`) |
