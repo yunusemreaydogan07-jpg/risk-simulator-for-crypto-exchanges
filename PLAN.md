@@ -25,7 +25,7 @@
 | Veritabanı | PostgreSQL | Ledger için işlem güvenliği (ACID) |
 | Olay akışı | Redis Streams | Kafka'dan basit, yeterli |
 | Analiz | pandas, numpy, scipy | VaR, ES, stres |
-| Dashboard | Next.js |
+| Dashboard | Next.js (TypeScript) | < 2 sn canlı veri akışı (SSE/WebSocket), kurumsal risk terminali arayüzü ve güçlü demo görselliği |
 | AI | Claude API (tool use) | Agent ve rapor |
 | Paketleme | Docker Compose | Tek komutla ayağa kalkar |
 | Test | pytest | Özellikle ledger için şart |
@@ -35,6 +35,7 @@
 - Anlık emir defteri: Binance / OKX açık `depth` endpoint'i
 - Geçmiş emir defteri ücretli (ör. Tardis.dev) → krizlerde likiditeyi **simülatörle modelle**, bunu RFC'de açıkça yaz.
 - Kriz dönemleri: LUNA/UST (7-13 Mayıs 2022), FTX (6-11 Kasım 2022), USDC depeg (10-13 Mart 2023)
+- Arşiv ve delist verisi: Kriz sonrası delist edilen pariteler (`FTTUSDT`, eski `LUNAUSDT`, `USTUSDT`/`USTBUSD`) için ilgili tarih aralıklarındaki `data.binance.vision` arşiv dosyaları indirilip yerel önbellekte (`parquet`/`csv`) saklanır.
 
 ---
 
@@ -52,11 +53,11 @@ risk-platform/
 │   ├── market.py           # net pozisyon, VaR, ES
 │   ├── liquidity.py        # çekim karşılama, slippage
 │   ├── counterparty.py     # karşı taraf + yoğunlaşma
-│   └── stress.py           # senaryo motoru
+│   └── stress.py           # senaryo motoru + yeni ürün/listeleme etki simülasyonu
 ├── limits/                 # limit tanımları + aksiyon motoru
 ├── agent/                  # AI risk agent'ı + rapor üretici
 ├── api/                    # FastAPI
-├── dashboard/              # Streamlit
+├── dashboard/              # Next.js (canlı risk terminali)
 ├── backtest/               # kriz replay + sonuç analizi
 └── docker-compose.yml
 ```
@@ -66,10 +67,10 @@ risk-platform/
 ## 3. Haftalık plan
 
 ### Hafta 1 — RFC v0 ve veri modeli
-- [ ] RFC iskeleti: problem, hedefler, kapsam dışı, mimari, açık sorular
-- [ ] DemoBorsa'nın bilançosunu tanımla (varlıklar, yükümlülükler, karşı taraflar) → `seed.yaml`
-- [ ] Ledger veri modeli: `accounts`, `journal_entries`, `postings` tabloları
-- [ ] Kural: her kayıt toplamı sıfır olmalı (çift taraflı) → test yaz
+- [x] RFC iskeleti: problem, hedefler, kapsam dışı, mimari, açık sorular
+- [x] DemoBorsa'nın bilançosunu tanımla (varlıklar, yükümlülükler, karşı taraflar) → `seed.yaml`
+- [x] Ledger veri modeli: `accounts`, `journal_entries`, `postings` tabloları
+- [x] Kural: `postings` tutarları orijinal varlık biriminde (`BTC`, `USDT`, `TRY` vb.) tutulur ve her `journal_entry` kendi varlık cinsinden sıfıra toplanır (`SUM(amount) = 0`) → test yaz
 - **Çıktı:** Postgres'te çalışan ledger + 10 test
 
 ### Hafta 2 — Olay akışı ve fiyat servisi
@@ -77,7 +78,8 @@ risk-platform/
 - [ ] Binance'ten anlık fiyat ve emir defteri çekici
 - [ ] **Fiyat kaynağı kararı:** birden fazla borsanın medyanı + sapma kontrolü → ADR yaz
 - [ ] Ledger'ı akıştan güncelleyen consumer
-- **Çıktı:** fiyat değiştikçe ledger'daki TL karşılıkları anlık değişiyor
+- [ ] **Değerleme (mark-to-market) katmanı:** muhasebe kayıtlarını bozmadan, anlık varlık fiyatları ve `USDT/TRY` kuru üzerinden bakiyelerin TL karşılığını hesaplayan katman
+- **Çıktı:** fiyat değiştikçe değerleme katmanındaki TL karşılıkları anlık güncelleniyor (ledger'daki orijinal varlık kayıtları değişmez kalıyor)
 
 ### Hafta 3 — Simülatör
 - [ ] Normal gün simülatörü: rastgele yatırma/çekme, alım-satım
@@ -108,6 +110,7 @@ risk-platform/
 - [ ] Kriz replay: LUNA, FTX, USDC
 - [ ] Ölç: ilk alarm ne zaman, kaç saat önce, kaç yanlış alarm, en kötü anda maruziyet
 - [ ] VaR backtest: aşım sayısı beklenenle uyumlu mu?
+- [ ] Yeni ürün / coin listeleme simülasyonu (what-if): yeni eklenecek bir varlığın bilançoya, yoğunlaşmaya ve likiditeye marjinal etkisini stres motoru üzerinde simüle et
 - **Çıktı:** `backtest/results.md` + grafikler
 
 ### Hafta 7 — AI katmanı
@@ -131,7 +134,7 @@ risk-platform/
 ## 4. Yazman gereken tasarım kararları (ADR listesi)
 1. Fiyat kaynağı ve manipülasyon koruması
 2. Gerçek zamanlı ve periyodik metriklerin ayrımı
-3. Ledger'da tutarlılık: aynı olay iki kez işlenirse ne olur (idempotency)
+3. Ledger'da tutarlılık ve çoklu varlık değerlemesi: idempotency + orijinal varlık kaydı ile anlık TL (mark-to-market) değerleme katmanının ayrımı
 4. Limit aşımında otomatik aksiyon ve insan onayı sınırı
 5. VaR yöntemi seçimi (tarihsel / parametrik / EWMA) ve kriptoda neden
 6. Stres altında korelasyon varsayımı

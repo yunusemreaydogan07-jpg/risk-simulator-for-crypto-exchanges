@@ -1,0 +1,119 @@
+version: "1.0"
+exchange_name: "DemoBorsa"
+seed_event_time: "2022-11-06T00:00:00+00:00"
+idempotency_key: "genesis-demoborsa-seed-v1"
+base_currency: "TRY"
+
+reference_prices_try:
+  BTC: "3500000.00"
+  ETH: "105000.00"
+  USDT: "35.00"
+  USDC: "35.00"
+  SOL: "7000.00"
+  FTT: "700.00"
+  TRY: "1.00"
+
+accounts:
+  - code: "assets:cold_wallet"
+    name: "Soğuk Cüzdan"
+    account_type: "asset"
+    category: "self_custody"
+    access_tier: "hours_6"
+    is_counterparty: false
+    description: "Çevrimdışı çoklu imzalı soğuk cüzdan (çekim süresi ~6 saat)"
+  - code: "assets:hot_wallet"
+    name: "Sıcak Cüzdan"
+    account_type: "asset"
+    category: "self_custody"
+    access_tier: "instant"
+    is_counterparty: false
+    description: "Anlık müşteri çekimlerini karşılayan çevrimiçi sıcak cüzdan"
+  - code: "assets:tr_bank_a"
+    name: "Türk Bankası A"
+    account_type: "asset"
+    category: "bank"
+    access_tier: "tr_business_hours"
+    is_counterparty: true
+    description: "TL vadesiz mevduat ve tahsilat hesabı (mesai saatlerinde erişilebilir)"
+  - code: "assets:tr_bank_b"
+    name: "Türk Bankası B"
+    account_type: "asset"
+    category: "bank"
+    access_tier: "tr_business_hours"
+    is_counterparty: true
+    description: "Yedek TL banka hesabı (mesai saatlerinde erişilebilir)"
+  - code: "assets:custody_1"
+    name: "Saklama Kuruluşu"
+    account_type: "asset"
+    category: "qualified_custodian"
+    access_tier: "t_plus_1"
+    is_counterparty: true
+    description: "Kurumsal saklama kuruluşu (çekim süresi 1 iş günü / T+1)"
+  - code: "assets:mm_1"
+    name: "Market Maker 1"
+    account_type: "asset"
+    category: "market_maker"
+    access_tier: "variable"
+    is_counterparty: true
+    description: "Birincil piyasa yapıcıya likidite için tahsis edilen varlıklar"
+  - code: "assets:mm_2"
+    name: "Market Maker 2"
+    account_type: "asset"
+    category: "market_maker"
+    access_tier: "variable"
+    is_counterparty: true
+    description: "İkincil piyasa yapıcıya likidite için tahsis edilen varlıklar"
+  - code: "assets:offshore_ftx"
+    name: "Yurt Dışı Borsa (FTX Benzeri)"
+    account_type: "asset"
+    category: "offshore_exchange"
+    access_tier: "instant_or_frozen"
+    is_counterparty: true
+    description: "Hedging ve derin likidite için tutulan yurt dışı borsa hesabı (krizde donma riski)"
+  - code: "liabilities:customer_pool"
+    name: "Müşteri Yükümlülük Havuzu"
+    account_type: "liability"
+    category: "customer_deposits"
+    access_tier: "on_demand"
+    is_counterparty: false
+    description: "Müşterilerin borsada tuttuğu toplam varlık yükümlülükleri (varlık bazında toplu havuz)"
+  - code: "equity:house_inventory"
+    name: "Borsa Özsermaye ve Envanteri"
+    account_type: "equity"
+    category: "house_capital"
+    access_tier: "internal"
+    is_counterparty: false
+    description: "DemoBorsa'nın kendi net açık pozisyonları ve işletme sermayesi"
+
+initial_postings:
+  - { account_code: "assets:cold_wallet", asset: "BTC", amount: "240" }
+  - { account_code: "assets:hot_wallet", asset: "BTC", amount: "25" }
+  - { account_code: "assets:custody_1", asset: "BTC", amount: "30" }
+  - { account_code: "assets:mm_1", asset: "BTC", amount: "15" }
+  - { account_code: "liabilities:customer_pool", asset: "BTC", amount: "-300" }
+  - { account_code: "equity:house_inventory", asset: "BTC", amount: "-10" }
+  - { account_code: "assets:cold_wallet", asset: "ETH", amount: "1200" }
+  - { account_code: "assets:hot_wallet", asset: "ETH", amount: "200" }
+  - { account_code: "assets:mm_2", asset: "ETH", amount: "150" }
+  - { account_code: "liabilities:customer_pool", asset: "ETH", amount: "-1500" }
+  - { account_code: "equity:house_inventory", asset: "ETH", amount: "-50" }
+  - { account_code: "assets:hot_wallet", asset: "USDT", amount: "2500000" }
+  - { account_code: "assets:offshore_ftx", asset: "USDT", amount: "5000000" }
+  - { account_code: "assets:mm_1", asset: "USDT", amount: "1500000" }
+  - { account_code: "assets:mm_2", asset: "USDT", amount: "1200000" }
+  - { account_code: "liabilities:customer_pool", asset: "USDT", amount: "-10000000" }
+  - { account_code: "equity:house_inventory", asset: "USDT", amount: "-200000" }
+  - { account_code: "assets:hot_wallet", asset: "USDC", amount: "1000000" }
+  - { account_code: "assets:custody_1", asset: "USDC", amount: "2100000" }
+  - { account_code: "liabilities:customer_pool", asset: "USDC", amount: "-3000000" }
+  - { account_code: "equity:house_inventory", asset: "USDC", amount: "-100000" }
+  - { account_code: "assets:cold_wallet", asset: "SOL", amount: "8000" }
+  - { account_code: "assets:hot_wallet", asset: "SOL", amount: "2000" }
+  - { account_code: "liabilities:customer_pool", asset: "SOL", amount: "-10000" }
+  - { account_code: "assets:offshore_ftx", asset: "FTT", amount: "25000" }
+  - { account_code: "liabilities:customer_pool", asset: "FTT", amount: "-15000" }
+  - { account_code: "equity:house_inventory", asset: "FTT", amount: "-10000" }
+  - { account_code: "assets:tr_bank_a", asset: "TRY", amount: "190000000" }
+  - { account_code: "assets:tr_bank_b", asset: "TRY", amount: "130000000" }
+  - { account_code: "liabilities:customer_pool", asset: "TRY", amount: "-300000000" }
+  - { account_code: "equity:house_inventory", asset: "TRY", amount: "-20000000" }

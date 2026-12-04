@@ -95,6 +95,8 @@ Bu defter sayesinde her an şunu sorabilirsin: "Şu an hangi karşı tarafta ne 
 
 Neden önemli? Çünkü bütün risk hesapları bu defterden okur. Defter yanlışsa, bütün sistem yanlıştır. FTX'in en büyük sorunlarından biri de buydu.
 
+Teknik ayrım: Defterdeki kayıtlar her zaman orijinal varlık biriminde (`BTC`, `USDT`, `TRY` vb.) tutulur ve her işlem kendi varlık cinsinden sıfıra dengelenir. Fiyatlar değiştikçe muhasebe kayıtları değiştirilmez; ayrı bir **değerleme (mark-to-market) katmanı** anlık fiyatlar ve `USDT/TRY` kuru üzerinden TL karşılıklarını hesaplar.
+
 ### 4.4 Risk modülleri
 Defterden okuyup sürekli hesap yapan beş parça:
 
@@ -122,6 +124,7 @@ Müşteri bakiyeleri borsayı etkilemez (müşterinin BTC'si düşerse müşteri
 "Şu kriz olsa ne olur?" sorusunu her saat, **o anki bilanço üzerinde** yeniden çalıştırır.
 - Senaryo örnekleri: "BTC bir günde %30 düşer", "USDT 0,90'a iner", "Yurt dışı borsa çekimleri durdurur", "Türk bankaları 3 gün transfer yapamaz (uzun tatil)".
 - Çıktı: "Bu senaryoda X milyon TL kaybederiz, likiditemiz şu saatte biter."
+- **Yeni ürün / listeleme simülasyonu (what-if):** Borsaya yeni bir coin veya karşı taraf eklenmeden önce, mevcut bilanço ve likidite (LCR) üzerinde yaratacağı ek riski simüle eder.
 
 ### 4.5 Limit ve aksiyon motoru
 Her metrik için eşikler tanımlarsın:
