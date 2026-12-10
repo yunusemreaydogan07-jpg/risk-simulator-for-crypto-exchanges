@@ -1,0 +1,37 @@
+# Market risk calibration (FR-5.1, Hafta 4) — see docs/decisions/0005-var-yontemi-ve-kripto-kalibrasyonu.md
+# Loaded by risk.market.load_market_risk_config(). Decimal-valued keys are quoted strings.
+version: "1.0"
+
+# VaR / ES confidence level and holding horizon.
+confidence: "0.99"
+horizon_days: 1
+
+# Return sampling period. 1440 = daily closes (UTC midnight, right-closed buckets).
+# Intraday values (e.g. 60) are allowed; VaR and volatility are then scaled to the
+# horizon with sqrt(horizon / sample_period). Must divide 1440 evenly.
+sample_period_minutes: 1440
+
+# Historical window and the minimum number of aligned returns before a VaR is reported.
+# Below min_observations the result is flagged `insufficient_data` (never a crash).
+lookback_days: 365
+min_observations: 30
+
+# RiskMetrics EWMA decay (daily data). Effective memory ~ 1/(1-lambda) ≈ 17 days.
+ewma_lambda: "0.94"
+
+# Crypto trades 365 days a year.
+annualization_days: 365
+
+# Price history whose last observation is older than this (vs. as_of) adds
+# "history:<ASSET>" to stale_inputs (SYSTEM_DESIGN §2.6).
+history_max_age_minutes: 2880
+
+# Methods computed by compute_market_risk(), in output order.
+methods:
+  - "historical"
+  - "parametric"
+  - "parametric_ewma"
+
+# Output quantization (TRY amounts and dimensionless ratios).
+money_quantum: "0.01"
+ratio_quantum: "0.000000000001"
