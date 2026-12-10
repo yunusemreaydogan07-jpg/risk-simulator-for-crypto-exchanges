@@ -1,0 +1,112 @@
+# Liquidity risk configuration (FR-5.2, FR-1.4) — see docs/decisions/0008-sentetik-likidite-ve-slippage.md
+# All numeric values are decimal strings (ADR-0003: no floats). Parameters are Week 4
+# assumptions; Week 6 crisis-replay calibration may refine them.
+version: "1.0"
+
+lcr:
+  # LCR = H / (alpha * L)
+  # alpha: stress withdrawal rate of customer liabilities over the horizon (24h).
+  alpha: "0.20"
+  horizon_hours: 24
+  customer_liability_account: "liabilities:customer_pool"
+  # Reference bands (informational only; the limit engine is Week 5).
+  thresholds:
+    red_below: "1.0"      # LCR < 1.0  -> red  (SYSTEM_DESIGN Akış C)
+    yellow_below: "1.5"   # 1.0 <= LCR < 1.5 -> yellow, otherwise green
+
+# Accessibility rule per access_tier (evaluated as a function of as_of / event_time).
+# `in_transit` is NOT configurable: it always counts 0 in H (FR-1.4).
+# A frozen counterparty (explicit or derived from OVERDUE transfers) always counts 0,
+# whatever its tier.
+#
+# modes:
+#   latency          reachable iff route SLA (config/locations.yaml route_slas_minutes,
+#                    or `latency_minutes` override) <= horizon. available_at = as_of + SLA.
+#   business_window  TR bank calendar (locations.yaml tr_business_hours). open now ->
+#                    `haircut`; closed now but >= min_open_minutes of business time inside
+#                    the horizon -> `deferred_haircut`; otherwise unreachable (0).
+#                    min_open_minutes defaults to the account's route SLA.
+#   settlement_days  T+N business days: trade date = today if business day and before
+#                    close, else next business day; settles N business days later at the
+#                    locations.yaml settle time. Reachable iff settle time <= as_of + horizon.
+tiers:
+  instant:
+    mode: "latency"
+    haircut: "0"
+  hours_6:
+    mode: "latency"
+    haircut: "0"
+  tr_business_hours:
+    mode: "business_window"
+    haircut: "0"
+    deferred_haircut: "0"
+  t_plus_1:
+    mode: "settlement_days"
+    settlement_business_days: 1
+    haircut: "0"
+  variable:
+    mode: "latency"
+    haircut: "0.25"        # market-maker allocation partly deployed in live orders
+  instant_or_frozen:
+    mode: "latency"
+    haircut: "0"           # 100% normally; 0% once the counterparty is frozen/suspect
+
+# Price haircut applied to the TRY value of each asset (liquidation discount under stress).
+asset_haircuts:
+  TRY: "0"
+  USDT: "0.02"
+  USDC: "0.02"
+  BTC: "0.05"
+  ETH: "0.07"
+  SOL: "0.15"
+  FTT: "0.50"
+default_asset_haircut: "0.20"
+
+overdue:
+  # OVERDUE <=> as_of > expected_by + grace (derived, never persisted).
+  grace_minutes: 0
+  # Freeze the transfer's risk owner (internal_transfers.counterparty_ref) when overdue.
+  freeze_counterparty: true
+
+# Synthetic L2 depth for crisis replay (no historical order books, ADR-0008).
+# Quote currency is USDT. Level i (0-based) sits at
+#   mid * (1 -/+ (half_spread_bps + i * tick_bps) * spread_multiplier / 10000)
+# with quote notional  base_depth_quote * decay^i * liquidity_multiplier.
+synthetic_depth:
+  default:
+    levels: 20
+    half_spread_bps: "5"
+    tick_bps: "10"
+    base_depth_quote: "100000"
+    decay: "0.85"
+  assets:
+    BTC:
+      levels: 25
+      half_spread_bps: "0.5"
+      tick_bps: "2"
+      base_depth_quote: "1500000"
+      decay: "0.90"
+    ETH:
+      levels: 25
+      half_spread_bps: "1"
+      tick_bps: "3"
+      base_depth_quote: "800000"
+      decay: "0.90"
+    SOL:
+      levels: 20
+      half_spread_bps: "2"
+      tick_bps: "5"
+      base_depth_quote: "200000"
+      decay: "0.88"
+    FTT:
+      levels: 15
+      half_spread_bps: "5"
+      tick_bps: "15"
+      base_depth_quote: "50000"
+      decay: "0.80"
+    USDC:
+      levels: 20
+      half_spread_bps: "0.5"
+      tick_bps: "1"
+      base_depth_quote: "2000000"
+      decay: "0.90"
