@@ -255,7 +255,9 @@ def test_epoch_publishes_single_metrics_message_and_persists_rows(
     assert [r.as_of for r in results] == [e1]
     res = results[0]
     assert res.hourly is False
-    assert set(res.inserted_kinds) == {"valuation", "net_open_position", "lcr", "slippage"}
+    assert set(res.inserted_kinds) == {
+        "valuation", "net_open_position", "lcr", "slippage", "counterparty"
+    }
 
     msgs = _metrics_messages(redis_db7, sc)
     assert len(msgs) == 1
@@ -269,7 +271,7 @@ def test_epoch_publishes_single_metrics_message_and_persists_rows(
     assert p["as_of"] == e1.isoformat()
     assert p["run_id"] == "re-epoch"
     assert p["ledger_watermark"] == e1.isoformat()
-    assert p["kinds"] == ["lcr", "net_open_position", "slippage", "valuation"]
+    assert p["kinds"] == ["counterparty", "lcr", "net_open_position", "slippage", "valuation"]
     assert p["hourly"] is False
     assert p["stale"] is False and p["stale_inputs"] == []
     assert isinstance(p["price_snapshot_id"], int)
@@ -280,7 +282,9 @@ def test_epoch_publishes_single_metrics_message_and_persists_rows(
     assert Decimal(p["metrics"]["valuation"]["house_equity_try"]) == Decimal("77750000")
 
     rows = MetricStore(seeded_engine_db).fetch_metric_rows("re-epoch", e1)
-    assert [r["kind"] for r in rows] == ["lcr", "net_open_position", "slippage", "valuation"]
+    assert [r["kind"] for r in rows] == [
+        "counterparty", "lcr", "net_open_position", "slippage", "valuation"
+    ]
     for row in rows:
         assert row["price_snapshot_id"] == p["price_snapshot_id"]
         assert row["ledger_watermark"] == e1
@@ -303,13 +307,13 @@ def test_reprocessing_same_epoch_is_idempotent_and_republishes_persisted_payload
     first = eng.process_once()[0]
     snapshot = eng.valuation.latest_snapshot
     assert snapshot is not None
-    assert _row_count(seeded_engine_db, "re-idem") == 4
+    assert _row_count(seeded_engine_db, "re-idem") == 5
 
     # Same epoch again (e.g. redelivery after restart): no new rows, same content.
     again = eng.process_snapshot(snapshot)
     assert again.inserted_kinds == ()
     assert again.payload == first.payload
-    assert _row_count(seeded_engine_db, "re-idem") == 4
+    assert _row_count(seeded_engine_db, "re-idem") == 5
 
     # A fresh engine on the same run_id (restart) recomputing E1 also changes nothing.
     eng2, _ = _engine(seeded_engine_db, redis_db7, "re-idem")
@@ -345,7 +349,7 @@ def test_hourly_market_risk_only_on_hour_boundary_by_watermark(
 
     hourly = results[3].payload
     assert hourly["kinds"] == [
-        "lcr", "market_risk", "net_open_position", "slippage", "valuation"
+        "counterparty", "lcr", "market_risk", "net_open_position", "slippage", "valuation"
     ]
     mr = hourly["metrics"]["market_risk"]
     assert set(mr["var"]) == {"historical", "parametric", "parametric_ewma"}
@@ -406,7 +410,7 @@ def test_dual_write_order_pg_before_xadd_and_crash_recovery(
     with pytest.raises(redis.ConnectionError):
         eng.process_once()
     assert calls == ["pg", "xadd"]
-    assert _row_count(seeded_engine_db, "re-order") == 4  # committed before XADD
+    assert _row_count(seeded_engine_db, "re-order") == 5  # committed before XADD
     assert _metrics_messages(redis_db7, sc) == []
 
     # The failed epoch stays pending and its stream entries un-acked: the next call
@@ -701,7 +705,9 @@ def test_lcr_provider_without_dsn_and_default_providers_pg_free() -> None:
     from valuation.models import ValuationSnapshot
 
     names = [p.name for p in default_providers(dsn=None)]
-    assert names == ["valuation", "net_open_position", "market_risk", "lcr", "slippage"]
+    assert names == [
+        "valuation", "net_open_position", "market_risk", "lcr", "slippage", "counterparty"
+    ]
 
     as_of = datetime(2022, 11, 8, 12, 0, tzinfo=timezone.utc)
     provider = LcrProvider(dsn=None)

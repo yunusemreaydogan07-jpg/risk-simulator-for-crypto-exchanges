@@ -1,4 +1,11 @@
-"""Read-only FastAPI application (`api` process, SYSTEM_DESIGN §2.2, FR-8.1, NFR-12).
+"""FastAPI application (`api` process, SYSTEM_DESIGN §2.2, FR-8.1, FR-6.4, NFR-9, NFR-12).
+
+All reads use read-only PostgreSQL sessions. The ONE write path is
+``POST /actions/{id}/decision`` (ADR-0004): it updates only the decision fields of
+``action_requests`` (``decision``, ``decided_by``, ``decided_at``, ``reason``,
+``decision_as_of``) through ``DecisionWriter`` — a separate write-enabled connection that
+executes a single fixed UPDATE statement — and then XADDs to ``approvals``. Nothing here
+moves money: the limit-engine only records the decision.
 
 Sources:
 
@@ -27,11 +34,12 @@ import psycopg
 import redis
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.types.json import set_json_loads
 
-from events.envelope import parse_aware_utc
+from events.envelope import EventEnvelope, parse_aware_utc
 from events.streams import (
     CG_AGENT,
     CG_LEDGER,
@@ -47,7 +55,23 @@ from events.streams import (
     STREAM_PRICES,
     STREAM_TRADES,
     STREAM_TRANSFERS,
+    StreamClient,
     scoped_key,
+)
+from limits.config import (
+    DEFAULT_LIMITS_CONFIG_PATH,
+    MESSAGE_KIND,
+    LimitsConfig,
+    load_limits_config,
+    observe,
+)
+from limits.store import (
+    ACTION_SELECT,
+    ACTION_STATUSES,
+    BREACH_SELECT,
+    ActionRecord,
+    BreachRecord,
+    derive_limit_status,
 )
 from valuation.models import PricePoint
 from valuation.mtm import MarkToMarketEngine
@@ -184,16 +208,82 @@ def _decode(v: Any) -> Any:
 # --------------------------------------------------------------------------------------
 
 
+class DecisionWriter:
+    """The api's single write path (FR-6.4, ADR-0004, SYSTEM_DESIGN §2.2 PG ownership).
+
+    Opens its own write-enabled connection per call and executes exactly one fixed
+    statement: the UPDATE of the decision fields of one undecided, approval-requiring
+    ``action_requests`` row of this run. It never touches ``status`` (limit-engine owns it)
+    nor any other table.
+    """
+
+    _UPDATE = (
+        """
+        UPDATE action_requests
+        SET decision = %s, decided_by = %s, decided_at = %s, reason = %s,
+            decision_as_of = COALESCE(%s, as_of)
+        WHERE id = %s AND run_id = %s AND requires_approval
+          AND status = 'PENDING_APPROVAL' AND decision IS NULL
+        RETURNING """
+        + ACTION_SELECT.removeprefix("SELECT ").removesuffix(" FROM action_requests")
+    )
+
+    def __init__(self, dsn: str, run_id: str) -> None:
+        params = conninfo_to_dict(dsn)
+        params.setdefault("connect_timeout", "3")
+        params["options"] = (str(params.get("options") or "") + " -c statement_timeout=5000").strip()
+        self._dsn = make_conninfo(**params)
+        self.run_id = run_id
+
+    def decide(
+        self,
+        action_id: int,
+        *,
+        decision: str,
+        decided_by: str,
+        reason: str,
+        decided_at: datetime,
+        decision_as_of: datetime | None,
+    ) -> ActionRecord | None:
+        """Record the decision; None if the row is not an undecided pending request."""
+        with psycopg.connect(self._dsn) as conn:
+            row = conn.execute(
+                self._UPDATE,
+                (decision, decided_by, decided_at, reason, decision_as_of, action_id,
+                 self.run_id),
+            ).fetchone()
+        return ActionRecord.from_row(row) if row else None
+
+
+class DecisionIn(BaseModel):
+    """Body of ``POST /actions/{id}/decision``; ``reason`` is mandatory (FR-6.4)."""
+
+    decision: str
+    decided_by: str
+    reason: str
+    as_of: str | None = None
+
+
 class ApiState:
     """Connections and read helpers shared by all endpoints."""
 
-    def __init__(self, dsn: str, redis_url: str, run_id: str) -> None:
+    def __init__(
+        self,
+        dsn: str,
+        redis_url: str,
+        run_id: str,
+        limits_config: LimitsConfig | None = None,
+    ) -> None:
         self.dsn = read_only_dsn(dsn)
         self.redis_url = redis_url
         self.run_id = run_id.strip() if run_id and run_id.strip() else "live"
         self.redis = redis.Redis.from_url(
             redis_url, socket_connect_timeout=2, socket_timeout=2
         )
+        self.limits_config = limits_config
+        # The only write-enabled handle; see DecisionWriter (ADR-0004).
+        self.decisions = DecisionWriter(dsn, self.run_id)
+        self.streams = StreamClient(redis_client=self.redis, run_id=self.run_id)
 
     def key(self, name: str) -> str:
         return scoped_key(name, self.run_id)
@@ -329,6 +419,146 @@ class ApiState:
             effective = _now()
         return engine, effective
 
+    # -- limits / breaches / actions (read-only) -----------------------------------
+
+    def breach_history(
+        self, as_of: datetime | None, limit: int, limit_id: str | None
+    ) -> list[dict[str, Any]]:
+        where = " WHERE run_id = %s"
+        params: list[Any] = [self.run_id]
+        if as_of is not None:
+            where += " AND as_of <= %s"
+            params.append(as_of)
+        if limit_id is not None:
+            where += " AND limit_id = %s"
+            params.append(limit_id)
+        with self.pg() as conn:
+            try:
+                rows = conn.execute(
+                    BREACH_SELECT + where + " ORDER BY as_of DESC, limit_id LIMIT %s",
+                    [*params, limit],
+                ).fetchall()
+            except psycopg.errors.UndefinedTable:
+                return []
+            ids = [int(r[0]) for r in rows]
+            acts = conn.execute(
+                ACTION_SELECT + " WHERE breach_id = ANY(%s) ORDER BY id", (ids,)
+            ).fetchall() if ids else []
+        by_breach: dict[int, list[ActionRecord]] = {}
+        for a in acts:
+            rec = ActionRecord.from_row(a)
+            by_breach.setdefault(rec.breach_id, []).append(rec)
+        return [
+            BreachRecord.from_row(r, by_breach.get(int(r[0]), []), False).to_dict() for r in rows
+        ]
+
+    def actions(
+        self, status: str | None, limit_id: str | None, limit: int
+    ) -> list[dict[str, Any]]:
+        where = " WHERE run_id = %s"
+        params: list[Any] = [self.run_id]
+        if status is not None:
+            where += " AND status = %s"
+            params.append(status)
+        if limit_id is not None:
+            where += " AND limit_id = %s"
+            params.append(limit_id)
+        with self.pg() as conn:
+            try:
+                rows = conn.execute(
+                    ACTION_SELECT + where + " ORDER BY id DESC LIMIT %s", [*params, limit]
+                ).fetchall()
+            except psycopg.errors.UndefinedTable:
+                return []
+        return [ActionRecord.from_row(r).to_dict() for r in rows]
+
+    def action(self, action_id: int) -> ActionRecord | None:
+        with self.pg() as conn:
+            try:
+                row = conn.execute(
+                    ACTION_SELECT + " WHERE id = %s AND run_id = %s", (action_id, self.run_id)
+                ).fetchone()
+            except psycopg.errors.UndefinedTable:
+                return None
+        return ActionRecord.from_row(row) if row else None
+
+    def limits_view(self) -> list[dict[str, Any]]:
+        """Current state per configured limit: colour/status from `limit_breaches` +
+        `action_requests`, current value re-derived from the latest `metric_snapshots`."""
+        cfg = self.limits_config
+        if cfg is None:
+            return []
+        latest: dict[str, BreachRecord] = {}
+        episode: dict[int, list[ActionRecord]] = {}
+        with self.pg() as conn:
+            try:
+                rows = conn.execute(
+                    "SELECT DISTINCT ON (limit_id) "
+                    + BREACH_SELECT.removeprefix("SELECT ")
+                    + " WHERE run_id = %s ORDER BY limit_id, as_of DESC",
+                    (self.run_id,),
+                ).fetchall()
+                ids = [int(r[0]) for r in rows]
+                acts = conn.execute(
+                    ACTION_SELECT + " WHERE breach_id = ANY(%s) ORDER BY id", (ids,)
+                ).fetchall() if ids else []
+            except psycopg.errors.UndefinedTable:
+                rows, acts = [], []
+        for a in acts:
+            rec = ActionRecord.from_row(a)
+            episode.setdefault(rec.breach_id, []).append(rec)
+        for r in rows:
+            rec = BreachRecord.from_row(r, episode.get(int(r[0]), []), False)
+            latest[rec.limit_id] = rec
+
+        metric_rows = self.latest_metrics()
+        stale_union: set[str] = set()
+        newest: datetime | None = None
+        for row in metric_rows.values():
+            if newest is None or row["as_of"] > newest:
+                newest = row["as_of"]
+        for row in metric_rows.values():
+            if row["as_of"] == newest:
+                stale_union |= set(row["stale_inputs"])
+        message = {
+            "metrics": {k: v["payload"] for k, v in metric_rows.items()},
+            "stale": bool(stale_union),
+            "stale_inputs": sorted(stale_union),
+        }
+
+        out: list[dict[str, Any]] = []
+        for spec in cfg.limits:
+            rec = latest.get(spec.id)
+            colour = rec.new_state if rec else "GREEN"
+            actions = list(rec.actions) if rec else []
+            current: dict[str, Any] | None = None
+            if metric_rows:
+                obs = observe(spec, message)
+                if obs is not None and obs.present:
+                    kinds = [k for k in spec.metric.kinds if k != MESSAGE_KIND]
+                    current = {
+                        "value": None if obs.value is None else str(obs.value),
+                        "infinite": obs.infinite,
+                        "stale": obs.stale,
+                        "stale_inputs": sorted(obs.stale_inputs),
+                        "as_of": max(
+                            (metric_rows[k]["as_of"] for k in kinds), default=newest
+                        ),
+                    }
+            out.append({
+                **spec.to_dict(),
+                "colour": colour,
+                "status": derive_limit_status(colour, actions),
+                "since": rec.as_of if rec else None,
+                "evaluated": rec is not None,
+                "last_breach": rec.to_dict() if rec else None,
+                "pending_actions": [
+                    a.to_dict() for a in actions if a.status == "PENDING_APPROVAL"
+                ],
+                "current": current,
+            })
+        return out
+
     def close(self) -> None:
         self.redis.close()
 
@@ -407,9 +637,15 @@ def create_app(
     dsn: str | None = None,
     redis_url: str | None = None,
     run_id: str = "live",
+    limits_config_path: str | os.PathLike[str] | None = DEFAULT_LIMITS_CONFIG_PATH,
 ) -> FastAPI:
-    """Build the read-only API bound to one PG database, one Redis and one `run_id` scope."""
-    state = ApiState(dsn or DEFAULT_DSN, redis_url or DEFAULT_REDIS_URL, run_id)
+    """Build the API bound to one PG database, one Redis and one `run_id` scope."""
+    limits_config = (
+        load_limits_config(limits_config_path) if limits_config_path is not None else None
+    )
+    state = ApiState(
+        dsn or DEFAULT_DSN, redis_url or DEFAULT_REDIS_URL, run_id, limits_config
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> Any:
@@ -420,7 +656,7 @@ def create_app(
 
     app = FastAPI(
         title="DemoBorsa Risk API",
-        version="0.4.0",
+        version="0.5.0",
         default_response_class=DecimalJSONResponse,
         lifespan=lifespan,
     )
@@ -643,6 +879,138 @@ def create_app(
             "stale": bool(snap.stale_inputs),
             "partial": snap.partial,
             "payload": payload,
+        })
+
+    # -- limits, breaches, actions (FR-6, ADR-0004) ---------------------------------
+
+    @app.get("/limits")
+    def limits_current(request: Request) -> DecimalJSONResponse:
+        s = st(request)
+        items = s.limits_view()
+        return _ok({
+            "run_id": s.run_id,
+            "version": s.limits_config.version if s.limits_config else None,
+            "limits": items,
+        })
+
+    @app.get("/breaches")
+    def breaches(
+        request: Request,
+        as_of: str | None = Query(default=None, description="ISO-8601 with offset"),
+        limit: int = Query(default=100, ge=1, le=MAX_HISTORY_LIMIT),
+        limit_id: str | None = Query(default=None),
+    ) -> DecimalJSONResponse:
+        s = st(request)
+        target = _parse_as_of(as_of)
+        items = s.breach_history(target, limit, limit_id)
+        return _ok({
+            "run_id": s.run_id, "as_of": target, "limit": limit, "limit_id": limit_id,
+            "items": items,
+        })
+
+    @app.get("/actions")
+    def actions(
+        request: Request,
+        status: str | None = Query(default=None),
+        limit_id: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=MAX_HISTORY_LIMIT),
+    ) -> DecimalJSONResponse:
+        s = st(request)
+        if status is not None and status not in ACTION_STATUSES:
+            raise HTTPException(
+                status_code=422, detail=f"status must be one of {list(ACTION_STATUSES)}"
+            )
+        return _ok({
+            "run_id": s.run_id, "status": status, "limit_id": limit_id,
+            "items": s.actions(status, limit_id, limit),
+        })
+
+    @app.get("/actions/{action_id}")
+    def action_detail(request: Request, action_id: int) -> DecimalJSONResponse:
+        s = st(request)
+        rec = s.action(action_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"unknown action {action_id}")
+        return _ok({"run_id": s.run_id, **rec.to_dict()})
+
+    @app.post("/actions/{action_id}/decision")
+    def action_decision(
+        request: Request, action_id: int, body: DecisionIn
+    ) -> DecimalJSONResponse:
+        """Human approve/reject (FR-6.4). Writes only the decision fields, then `approvals`."""
+        s = st(request)
+        decision = body.decision.strip().lower()
+        decided_by = body.decided_by.strip()
+        reason = body.reason.strip()
+        if decision not in ("approve", "reject"):
+            raise HTTPException(status_code=422, detail="decision must be approve|reject")
+        if not decided_by:
+            raise HTTPException(status_code=422, detail="decided_by is required")
+        if not reason:
+            raise HTTPException(status_code=422, detail="reason is required")
+        decision_as_of = _parse_as_of(body.as_of)
+
+        existing = s.action(action_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"unknown action {action_id}")
+        decided_at = _now()
+        rec = s.decisions.decide(
+            action_id,
+            decision=decision,
+            decided_by=decided_by,
+            reason=reason,
+            decided_at=decided_at,
+            decision_as_of=decision_as_of,
+        )
+        if rec is None:
+            current = s.action(action_id) or existing
+            if not current.requires_approval:
+                msg = "action does not require approval (automatic alert)"
+            elif current.decision is not None:
+                msg = f"already decided: {current.decision} by {current.decided_by}"
+            else:
+                msg = f"action is {current.status}; no decision possible"
+            raise HTTPException(
+                status_code=409,
+                detail={"error": msg, "status": current.status, "decision": current.decision},
+            )
+
+        published = True
+        message_id: str | None = None
+        try:
+            message_id = s.streams.publish(
+                STREAM_APPROVALS,
+                EventEnvelope(
+                    event_id=f"approval:{s.run_id}:{rec.id}",
+                    event_type="action_decision",
+                    event_time=rec.decision_as_of or rec.as_of,
+                    source="api",
+                    seq=int(rec.id),
+                    correlation_id=f"breach-id:{rec.breach_id}",
+                    run_id=s.run_id,
+                    payload={
+                        "action_request_id": rec.id,
+                        "limit_id": rec.limit_id,
+                        "action_type": rec.action_type,
+                        "decision": rec.decision,
+                        "decided_by": rec.decided_by,
+                        "decided_at": rec.decided_at.isoformat() if rec.decided_at else None,
+                        "reason": rec.reason,
+                        "decision_as_of": (
+                            rec.decision_as_of.isoformat() if rec.decision_as_of else None
+                        ),
+                    },
+                ),
+            )
+        except redis.RedisError:
+            # PG already holds the decision; limit-engine reconciles decided-but-pending
+            # rows from PG on start (NFR-7), so the decision is not lost.
+            published = False
+        return _ok({
+            "run_id": s.run_id,
+            "action": rec.to_dict(),
+            "published": published,
+            "approvals_message_id": message_id,
         })
 
     return app

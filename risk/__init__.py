@@ -1,4 +1,4 @@
-"""DemoBorsa risk metric modules (Hafta 4+): market risk and liquidity risk.
+"""DemoBorsa risk metric modules (Hafta 4+): market, liquidity and counterparty risk.
 
 Modules are pure computation over `valuation` snapshots / ledger balances and are
 wired into the streaming `risk-engine` (`risk.engine`, `python -m risk`) through the
@@ -29,9 +29,19 @@ from risk.engine import (
     RiskEngine,
     default_providers,
 )
+from risk.counterparty import (
+    CounterpartyExposure,
+    CounterpartyProvider,
+    CounterpartyReport,
+    compute_counterparty_exposure,
+)
 from risk.store import MetricStore, apply_week4_migrations
 
 __all__ = [
+    "CounterpartyExposure",
+    "CounterpartyProvider",
+    "CounterpartyReport",
+    "compute_counterparty_exposure",
     "EpochResult",
     "EwmaVolatility",
     "MarketRiskConfig",

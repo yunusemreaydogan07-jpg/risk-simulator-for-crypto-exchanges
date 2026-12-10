@@ -1,0 +1,179 @@
+# DemoBorsa limit definitions (FR-6.1; SYSTEM_DESIGN §2.2 limit-engine, §2.6; ADR-0004).
+#
+# Each limit reads ONE value out of the `metrics` stream payload (`payload.metrics.<kind>`):
+#   metric.kind / metric.path  -> dotted JSON path inside that kind's payload
+#   metric.denominator         -> optional {kind, path}; value = numerator / denominator.
+#                                 A denominator <= 0 with a positive numerator (e.g. negative
+#                                 house equity) is treated as the worst value (RED for "above").
+#   metric.kind: "_message"    -> path into the message envelope payload itself (e.g. `stale`).
+#
+# direction:
+#   above -> worse when value grows   (GREEN < yellow <= YELLOW < red <= RED)
+#   below -> worse when value shrinks (GREEN > yellow >= YELLOW > red >= RED)
+#   flag  -> boolean; `true` means `flag_state` (YELLOW or RED), `false` GREEN
+#
+# Semantics (limit-engine, ADR-0004):
+#   * Missing metric (kind not in this epoch's message, e.g. hourly not computed yet, path
+#     null / VaR insufficient_data) -> no evaluation, colour unchanged (never "GREEN").
+#   * Stale metric may WORSEN the colour but never IMPROVE it (SYSTEM_DESIGN §2.6).
+#   * Hysteresis: worsening uses the raw thresholds immediately; improving requires the
+#     value to clear the threshold by `hysteresis` x |threshold| (relative band). Stops
+#     flapping around a threshold (NFR-10).
+#
+# actions (per colour; created only on WORSENING transitions into that colour):
+#   alert                -> automatic, status NOTIFIED, no approval (only notifies `owner`)
+#   hedge_suggestion     -> requires human approval (would move money)
+#   withdrawal_slowdown  -> requires human approval (limits customers)
+#   stop_new_transfers   -> requires human approval (limits money movement to `target`)
+#   Approval-requiring actions are allowed only under `red`. Approval NEVER executes
+#   anything: the system only records the decision (status MITIGATED / REJECTED).
+#   `target_from` is a dotted path `<kind>.<path>` resolved against the same message.
+#   Message templates may use {limit_id} {value} {threshold} {previous_state} {new_state}
+#   {target} {owner} {as_of} {description}.
+
+version: "1.0"
+
+defaults:
+  hysteresis: "0.05"
+
+limits:
+  - id: "liquidity.lcr"
+    description: "Kripto LCR (24 saatte ulaşılabilir likit varlık / stres çekimi)"
+    metric: {kind: "lcr", path: "lcr"}
+    direction: "below"
+    thresholds: {yellow: "1.5", red: "1.0"}   # = config/liquidity.yaml lcr_bands
+    owner: "Hazine Müdürü"
+    actions:
+      yellow:
+        - {key: "alert", type: "alert",
+           template: "LCR {value} sarı eşiğin ({threshold}) altında; çekim akışını izleyin."}
+      red:
+        - {key: "alert", type: "alert",
+           template: "LCR {value} kırmızı eşiğin ({threshold}) altında."}
+        - {key: "withdrawal_slowdown", type: "withdrawal_slowdown",
+           template: "Çekim yavaşlatma önerisi: LCR {value} < {threshold}. Onay gerekir."}
+
+  - id: "counterparty.max_exposure_to_equity"
+    description: "En büyük karşı taraf maruziyeti / borsa özsermayesi (Basel Large Exposures esinli)"
+    metric:
+      kind: "counterparty"
+      path: "max_exposure_try"
+      denominator: {kind: "counterparty", path: "house_equity_try"}
+    direction: "above"
+    # Seed: FTX 192.5 mn TL = 2.48x equity -> GREEN by design (RFC §5 note: the early
+    # warning rests on stress loss / equity); calibrated on the FTX replay in Week 6.
+    thresholds: {yellow: "3.0", red: "5.0"}
+    owner: "Karşı Taraf Risk Yöneticisi"
+    actions:
+      yellow:
+        - {key: "alert", type: "alert", target_from: "counterparty.max_exposure_counterparty",
+           template: "{target} maruziyeti özsermayenin {value} katı (sarı eşik {threshold})."}
+      red:
+        - {key: "alert", type: "alert", target_from: "counterparty.max_exposure_counterparty",
+           template: "{target} maruziyeti özsermayenin {value} katı (kırmızı eşik {threshold})."}
+        - {key: "stop_new_transfers", type: "stop_new_transfers",
+           target_from: "counterparty.max_exposure_counterparty",
+           template: "{target} hesabına yeni transferleri durdur. Onay gerekir."}
+
+  - id: "counterparty.largest_share"
+    description: "En büyük karşı tarafın toplam varlık içindeki payı (ham yoğunlaşma)"
+    metric: {kind: "counterparty", path: "max_share_of_total_assets"}
+    direction: "above"
+    thresholds: {yellow: "0.15", red: "0.25"}   # seed: FTX 9.08 % -> GREEN (RFC §5)
+    owner: "Karşı Taraf Risk Yöneticisi"
+    actions:
+      yellow:
+        - {key: "alert", type: "alert",
+           template: "En büyük karşı taraf payı {value} (sarı eşik {threshold})."}
+      red:
+        - {key: "alert", type: "alert",
+           template: "En büyük karşı taraf payı {value} (kırmızı eşik {threshold})."}
+        - {key: "stop_new_transfers", type: "stop_new_transfers",
+           target_from: "counterparty.max_exposure_counterparty",
+           template: "{target} hesabına yeni transferleri durdur. Onay gerekir."}
+
+  - id: "counterparty.hhi"
+    description: "Karşı taraf yoğunlaşması (HHI, 0-1 ölçeği)"
+    metric: {kind: "counterparty", path: "hhi"}
+    direction: "above"
+    thresholds: {yellow: "0.25", red: "0.40"}   # seed ~0.187 (6 karşı taraf) -> GREEN
+    owner: "Karşı Taraf Risk Yöneticisi"
+    actions:
+      yellow:
+        - {key: "alert", type: "alert",
+           template: "Karşı taraf HHI {value} (sarı eşik {threshold}); dağılımı gözden geçirin."}
+      red:
+        - {key: "alert", type: "alert",
+           template: "Karşı taraf HHI {value} (kırmızı eşik {threshold})."}
+
+  - id: "market_risk.es_to_equity"
+    description: "Tarihsel %99 1 günlük Expected Shortfall / borsa özsermayesi (saatlik)"
+    metric:
+      kind: "market_risk"
+      path: "var.historical.es_try"
+      denominator: {kind: "valuation", path: "house_equity_try"}
+    direction: "above"
+    thresholds: {yellow: "0.25", red: "0.50"}
+    owner: "Piyasa Riski Yöneticisi"
+    actions:
+      yellow:
+        - {key: "alert", type: "alert",
+           template: "ES/özsermaye {value} (sarı eşik {threshold})."}
+      red:
+        - {key: "alert", type: "alert",
+           template: "ES/özsermaye {value} (kırmızı eşik {threshold})."}
+        - {key: "hedge_suggestion", type: "hedge_suggestion",
+           template: "Net açık pozisyonu hedge etme önerisi (ES/özsermaye {value}). Onay gerekir."}
+
+  - id: "market_risk.nop_gross_to_equity"
+    description: "Brüt net açık pozisyon (TRY hariç) / borsa özsermayesi"
+    metric:
+      kind: "net_open_position"
+      path: "gross_exposure_try"
+      denominator: {kind: "valuation", path: "house_equity_try"}
+    direction: "above"
+    thresholds: {yellow: "1.0", red: "1.5"}   # seed 57.75 / 77.75 = 0.74 -> GREEN
+    owner: "Piyasa Riski Yöneticisi"
+    actions:
+      yellow:
+        - {key: "alert", type: "alert",
+           template: "Brüt açık pozisyon özsermayenin {value} katı (sarı eşik {threshold})."}
+      red:
+        - {key: "alert", type: "alert",
+           template: "Brüt açık pozisyon özsermayenin {value} katı (kırmızı eşik {threshold})."}
+        - {key: "hedge_suggestion", type: "hedge_suggestion",
+           template: "Açık pozisyonu azaltma / hedge önerisi. Onay gerekir."}
+
+  - id: "stress.worst_loss_to_equity"
+    description: "En kötü stres senaryosu kaybı / borsa özsermayesi (saatlik, FR-5.4)"
+    # Produced by the Week 6 stress provider (kind "stress", payload field
+    # `worst_loss_to_equity` as Decimal string). Until that kind appears in `metrics` the
+    # limit is simply not evaluated (missing metric -> no transition).
+    metric: {kind: "stress", path: "worst_loss_to_equity"}
+    direction: "above"
+    thresholds: {yellow: "0.5", red: "1.0"}   # red = stress loss wipes out house equity
+    owner: "Risk Direktörü (CRO)"
+    actions:
+      yellow:
+        - {key: "alert", type: "alert",
+           template: "Stres kaybı özsermayenin {value} katı (sarı eşik {threshold})."}
+      red:
+        - {key: "alert", type: "alert",
+           template: "Stres kaybı özsermayenin {value} katı (kırmızı eşik {threshold})."}
+        - {key: "stop_new_transfers", type: "stop_new_transfers",
+           target_from: "counterparty.max_exposure_counterparty",
+           template: "{target} hesabına yeni transferleri durdur (stres kaybı/özsermaye {value}). Onay gerekir."}
+        - {key: "hedge_suggestion", type: "hedge_suggestion",
+           template: "Stres kaybını azaltacak hedge önerisi. Onay gerekir."}
+
+  - id: "data_quality.price_feed_stale"
+    description: "Fiyat beslemesi bayat (metrik bayat girdiye dayanıyor)"
+    metric: {kind: "_message", path: "stale"}
+    direction: "flag"
+    flag_state: "YELLOW"
+    hysteresis: "0"
+    owner: "Veri Operasyonları"
+    actions:
+      yellow:
+        - {key: "alert", type: "alert",
+           template: "Fiyat beslemesi bayat; bayat metrikler durumu iyileştiremez."}
