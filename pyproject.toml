@@ -15,15 +15,19 @@ dependencies = [
     "httpx>=0.27",
     "fastapi>=0.110",
     "uvicorn>=0.29",
+    "anthropic>=2.20",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
 ]
+backtest = [
+    "matplotlib>=3.8",
+]
 
 [tool.setuptools.packages.find]
-include = ["ledger*", "events*", "ingest*", "valuation*", "simulator*", "risk*", "limits*", "api*"]
+include = ["ledger*", "events*", "ingest*", "valuation*", "simulator*", "risk*", "limits*", "api*", "backtest*", "agent*"]
 
 [tool.setuptools.package-data]
 ledger = ["schema.sql"]

@@ -1,0 +1,106 @@
+# Backtest configuration (FR-9.1–9.3; PLAN §3 Hafta 6, §5; RFC §2 success table).
+# Times are UTC. All lead times are measured on `as_of` (event time, never wall clock).
+version: "1.0"
+
+# Isolated infrastructure for `python -m backtest` (never the live DB / streams).
+admin_dsn: "postgresql://risk:riskpass@localhost:5432/postgres"
+database: "demoborsa_backtest"
+redis_url: "redis://localhost:6379/13"
+seed: 42
+
+# Price source: data.binance.vision 1m kline archives cached under data/cache/<scenario>/
+# (downloaded once via simulator.archive.BinanceArchiveFetcher when allow_download is
+# true), else the offline SyntheticCrisisPriceSeries. Pairs the archive does not cover at
+# an epoch (USDCUSDT was unlisted on Binance spot 2022-09 .. 2023-03-11 14:00 UTC) are
+# filled from the synthetic curve for that pair only. The source actually used, and every
+# filled span, is recorded in the results.
+cache_dir: "data/cache"
+allow_download: true
+
+# seed.yaml prices the balance sheet at hypothetical levels (USDT/TRY 35, BTC 100k USDT)
+# whereas the 2022–23 crisis series start at USDT/TRY ~15–19. With raw levels the fixed
+# TRY bank balances dominate (tr_bank_a ≈ 25 % of assets, 5.4× equity at FTX t0) and every
+# designed ratio of the seed is meaningless. `true` multiplies each pair by a constant
+# reference/first-price factor: returns, depegs and crashes are preserved exactly.
+rebase_prices_to_seed: true
+
+# VaR inside the replay: the `replay` market-risk profile (hourly returns, 30-day window,
+# sqrt(24) scaling, ADR-0005) with `history_days` of real hourly closes before the
+# scenario (Binance monthly 1h archives, re-based with the same factors) preloaded into
+# RiskEngine.price_history. Offline fallback: a seed-deterministic synthetic path.
+market_risk_profile: "replay"
+history_days: 32
+
+# Success criterion (PLAN §5, RFC §2): first YELLOW >= 24 h before the collapse.
+lead_time_target_hours: 24
+# NFR-10: false alarms on normal days, scaled to a week.
+false_alarm_target_per_week: 3
+
+scenarios:
+  ftx:
+    # RFC §2 names "karşı taraf çöküşü (11 Kasım 2022)": FTX filed for Chapter 11 on
+    # 2022-11-11. We take 00:00 UTC of that day (earliest point of the collapse day) so
+    # the measured lead time is a lower bound.
+    collapse_time: "2022-11-11T00:00:00+00:00"
+    collapse_label: "FTX Chapter 11 (11 Kasım 2022, gün başı)"
+    # Stricter secondary reference: withdrawals halted on 2022-11-08 (scenario freeze).
+    secondary_time: "2022-11-08T00:00:00+00:00"
+    secondary_label: "FTX çekim dondurması (8 Kasım 2022)"
+    stress_signal_reference: "config"     # scenario starts on the seed date
+    success_criterion: true
+  ftx_market_only:
+    # Counterfactual (not in RFC): identical FTX replay but WITHOUT the scripted
+    # `offshore_ftx` freeze (frozen_accounts removed; bank-run multipliers kept). Any
+    # counterparty/stress alarm here comes from market data only (FTT `token_drop`), so it
+    # tests whether the early warning is discovered rather than scripted.
+    base_scenario: "ftx"
+    remove_frozen_accounts: true
+    description: "FTX, senaryolu dondurma olmadan (yalnızca piyasa sinyali)"
+    collapse_time: "2022-11-11T00:00:00+00:00"
+    collapse_label: "FTX Chapter 11 (11 Kasım 2022, gün başı)"
+    secondary_time: "2022-11-08T00:00:00+00:00"
+    secondary_label: "FTX çekim dondurması (8 Kasım 2022)"
+    stress_signal_reference: "config"
+    success_criterion: false
+  luna:
+    # Terra chain halted and LUNA went to ~0 on 2022-05-12 (UST lost its peg on 05-09).
+    collapse_time: "2022-05-12T00:00:00+00:00"
+    collapse_label: "LUNA çöküşü / Terra zinciri durdu (12 Mayıs 2022)"
+    secondary_time: "2022-05-09T00:00:00+00:00"
+    secondary_label: "UST depeg başlangıcı (9 Mayıs 2022)"
+    # Seed balance sheet is dated 2022-11-06; re-base the FTT signal reference to the
+    # scenario's first FTT price so a pre-/post-FTX FTT level is not read as a signal.
+    stress_signal_reference: "scenario_start"
+    success_criterion: false
+  usdc:
+    # SVB closed on 2023-03-10; USDC reached its low (~0.87) on 2023-03-11.
+    collapse_time: "2023-03-11T00:00:00+00:00"
+    collapse_label: "USDC depeg dibi (11 Mart 2023, gün başı)"
+    secondary_time: "2023-03-10T16:00:00+00:00"
+    secondary_label: "SVB'nin kapatılması (10 Mart 2023)"
+    stress_signal_reference: "scenario_start"
+    success_criterion: false
+  normal:
+    # config/scenarios/normal.yaml as committed: 2022-11-06 (24 h). Caveat: CZ announced
+    # the FTT liquidation on that day (~15:47 UTC), so it is not a perfectly calm day.
+    collapse_time: null
+    stress_signal_reference: "config"
+    success_criterion: false
+  normal_week:
+    # NFR-10 needs a weekly rate; scaling one day by 7 is noisy. Same normal.yaml traffic
+    # model on a calm 7-day window with a weekend (BTC 19.0–19.6k, no crisis news).
+    base_scenario: "normal"
+    window_start: "2022-10-17T00:00:00+00:00"
+    window_end: "2022-10-24T00:00:00+00:00"
+    description: "Sakin hafta (17–24 Ekim 2022), normal.yaml trafik modeli"
+    collapse_time: null
+    stress_signal_reference: "config"
+    success_criterion: false
+
+# VaR backtest (FR-9.2)
+var_backtest:
+  start: "2021-08-01"   # test window (after a 250-day lookback) then covers LUNA, FTX and USDC
+  end: "2023-03-31"
+  lookback_days: 250
+  confidence: "0.99"
+  # Basel traffic light for 250 observations at 99 %: green <= 4, yellow 5–9, red >= 10.
