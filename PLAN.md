@@ -88,12 +88,12 @@ risk-platform/
 - **Çıktı:** `python -m simulator --scenario ftx` çalışıyor
 
 ### Hafta 4 — Piyasa ve likidite riski
-- [ ] Net açık pozisyon (coin bazında)
-- [ ] Tarihsel ve parametrik VaR (%99, 1 gün), Expected Shortfall
-- [ ] EWMA volatilite (kriz anında hızlı tepki için)
-- [ ] Likidite: emir defterinden slippage ("X tutarı satarsam fiyat ne kadar kayar?")
-- [ ] **Kripto LCR:** 24 saat içinde ulaşılabilir likit varlık / stres altında beklenen çekim
-- [ ] Hangi metrik anlık, hangisi saatlik → ADR
+- [x] Net açık pozisyon (coin bazında)
+- [x] Tarihsel ve parametrik VaR (%99, 1 gün), Expected Shortfall
+- [x] EWMA volatilite (kriz anında hızlı tepki için)
+- [x] Likidite: emir defterinden slippage ("X tutarı satarsam fiyat ne kadar kayar?")
+- [x] **Kripto LCR:** 24 saat içinde ulaşılabilir likit varlık / stres altında beklenen çekim
+- [x] Hangi metrik anlık, hangisi saatlik → ADR
 - **Çıktı:** her metriğin değeri API'den okunuyor
 
 ### Hafta 5 — Karşı taraf, yoğunlaşma, limitler

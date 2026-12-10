@@ -6,7 +6,7 @@
 | **Hedef Kurum (Referans)** | DemoBorsa (Simüle Edilmiş Kripto Varlık Platformu) |
 | **Kapsam** | 8 Haftalık Uygulama Yol Haritası (`ledger/`, `ingest/`, `simulator/`, `risk/`, `limits/`, `agent/`, `api/`, `dashboard/`, `backtest/`) |
 | **Referans Seed** | [seed.yaml](../seed.yaml) (`genesis-demoborsa-seed-v1`, `2022-11-06T00:00:00+00:00`) |
-| **İlgili ADR'ler** | [ADR İndeksi](decisions/README.md) · [ADR-0003: Ledger Tutarlılığı ve Değerleme](decisions/0003-ledger-tutarlilik-ve-degerleme.md) (ADR #1, #2, #4–8 Hafta 2–8 boyunca eklenecek) |
+| **İlgili ADR'ler** | [ADR İndeksi](decisions/README.md) · Kabul edilenler: ADR-0001, 0002, 0003, 0005, 0008 (ADR #4, #6, #7 Hafta 5–7 boyunca eklenecek) |
 
 > **Özet:** Bu doküman, hayali bir kripto borsası olan **DemoBorsa**'nın bireysel müşteri fraud'unu değil, **kendi kurumsal finansal sağlığını** (varlık-yükümlülük dengesi, likidite erişim hızı, karşı taraf yoğunlaşması, net piyasa pozisyonu) gerçek zamanlı izleyen, limit ihlallerinde erken uyarı üreten ve FTX, LUNA/UST ile USDC/SVB krizleri üzerinde geriye dönük test edilebilen risk platformunun mimari tasarımını tanımlar.
 

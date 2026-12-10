@@ -293,16 +293,16 @@ sequenceDiagram
     LW->>LC: {batch_seq, prev_watermark, watermark, deltas}
     LW->>T: XACK
     LC->>RE: deltas → bellekteki bakiyeler güncellenir
-    Note over RE: LCR = H/(αL): pay ΔW, payda α·ΔW azalır; LCR < 1/α olduğundan oran düşer
+    Note over RE: LCR = H/(αL): pay (1−h)·ΔW, payda α·ΔW azalır; H/L < 1−h iken oran düşer
     RE->>LE: metrics (as_of = epoch E)
     LE-->>UI: eşik aşılmadı → breaches yok, yalnızca rakamlar SSE ile güncellenir
 ```
 
-**LCR etkisi (düzeltilmiş):** `LCR = H / (α·L)`. Burada `H` 24 saatte erişilebilir likit varlık, `L` müşteri yükümlülüğü, `α` stres çekim oranıdır. Müşteri çekiminde pay `ΔW`, payda `α·ΔW` azalır:
+**LCR etkisi (Hafta 4'te haircut ile güncellendi):** `LCR = H / (α·L)`. Burada `H` 24 saatte erişilebilir likit varlık (varlık ve erişim katmanı haircut'ları uygulanmış), `L` müşteri yükümlülüğü (tam değer), `α` stres çekim oranıdır ([ADR-0008](decisions/0008-sentetik-likidite-ve-slippage.md)). Haircut'ı `h` olan bir varlıkla ödenen `ΔW` tutarındaki çekimde pay `(1−h)·ΔW`, payda `α·ΔW` azalır:
 
-$$\frac{H-\Delta W}{\alpha(L-\Delta W)} < \frac{H}{\alpha L} \iff H < L \iff \text{LCR} < \tfrac{1}{\alpha}$$
+$$\frac{H-(1-h)\Delta W}{\alpha(L-\Delta W)} < \frac{H}{\alpha L} \iff \frac{H}{L} < 1-h$$
 
-Gerçekçi her `α` için `LCR < 1/α` olduğundan **her çekim LCR'yi düşürür**. Örnek (yalnızca açıklama amaçlı; `α` ve `H` kalibrasyonu ADR'de yapılır): `H = 378 mn TL`, `L = 2.043 mn TL`, `α = %10`, `ΔW = 0,5 BTC × 3.500.000 = 1,75 mn TL` için LCR **1,850 → 1,843**. Eşik aşılmadığından yalnızca rakamlar güncellenir. Tek çekimde küçük görünen bu düşüşün birikmesi bank run'ın ta kendisidir; bu yüzden LCR her epoch'ta hesaplanır (§2.6).
+Yani çekim LCR'yi **`H/L < 1−h` olduğu sürece** düşürür. Haircut'sız varlıklarda (`TRY`, `h = 0`) bu koşul `H < L`'ye indirgenir ve gerçekçi her bilançoda sağlanır. Neredeyse tam rezervli seed bilançosunda (`H/L ≈ 0,973`) ise `h = %5` olan BTC çekimi LCR'yi ihmal edilebilir ölçüde **yükseltir**: haircut'la (indirimli) sayılan bir varlıkla tam değerli bir borç kapanmıştır. Bank run sinyali bu yüzden ağırlıkla stablecoin/TL çekimlerinden, sıcak cüzdan tükenmesinden ve `in_transit`'e giren beslemelerden gelir; bunlar oranı düşürür. Örnek (yalnızca açıklama amaçlı, haircut'sız `h = 0` TL çekimi; gerçek `α`, `H` ve haircut'lar ADR-0008'dedir): `H = 378 mn TL`, `L = 2.043 mn TL`, `α = %10`, `ΔW = 1,75 mn TL` için LCR **1,850 → 1,843**. Eşik aşılmadığından yalnızca rakamlar güncellenir. Tek çekimde küçük görünen bu düşüşün birikmesi bank run'ın ta kendisidir; bu yüzden LCR her epoch'ta hesaplanır (§2.6).
 
 **Aynı olay tekrar gelirse** (Redis yeniden teslimi): `ON CONFLICT` satır döndürmez. `payload_hash` aynıysa olay duplicate'tir, yazılmaz ve ack edilir. Farklıysa `dlq(conflict)` olur ve operatör inceler (§2.5).
 
@@ -311,7 +311,7 @@ Gerçekçi her `α` için `LCR < 1/α` olduğundan **her çekim LCR'yi düşür�
 1. **`simulator`:** `transfer_initiated` (`correlation_id = t-ftx-01`): `offshore_ftx → hot_wallet`, **3.000.000 USDT**, `expected_by = initiated_at + 30 dk` (rota SLA'sı).
 2. **`ledger-writer`:** `offshore_ftx −3M USDT` · `assets:in_transit:offshore_ftx +3M USDT`; `internal_transfers` durumu `INITIATED`. Karşı taraf atfı kaynakta kaldığı için **FTX maruziyeti değişmez: 192,50 mn TL, özsermayenin 2,48 katı**. FR-1.4 gereği 105 mn TL (3M × 35) bu andan itibaren LCR payına girmez ve dashboard'da "beklenen varışlar" listesinde görünür.
 3. **Dondurma şoku:** Senaryo `transfer_settled` üretmez. Watermark `expected_by`'ı geçince `risk-engine` transferi **`OVERDUE`** olarak türetir (yevmiye yazılmaz). Kalem "beklenen varışlar"dan çıkar ve gecikmiş çekim sinyaline dönüşür. Kaynak karşı taraf `frozen` şüphelisi sayılır: `offshore_ftx`'teki kalan bakiye de LCR payından düşer ve stres hesabında karşı taraf temerrüdü senaryosu devreye girer.
-4. **`limit-engine`:** LCR **< 1,0 (kırmızı eşik)** ve *stres kaybı / özsermaye* eşiği aşıldı → **KIRMIZI**. `limit_breaches` kaydı: `as_of`, değer, eşik, önceki/yeni durum, `price_snapshot_id`, `ledger_watermark`. "`offshore_ftx`'e yeni transferleri durdur" önerisi `action_requests`'e **`RED_PENDING_APPROVAL`** durumunda yazılır ve `breaches`'a yayınlanır.
+4. **`limit-engine`:** *Stres kaybı / özsermaye* eşiği aşıldı → **KIRMIZI**. LCR düşer (gecikmiş çekim ve dondurulan `offshore_ftx` bakiyesi paydan çıkar) ve destekleyici sinyal olarak ihlal kaydına eklenir; ancak FTX tipi bir **karşı taraf** çöküşünde kırmızıyı LCR değil özsermayeye oranlı stres kaybı tetikler (RFC §5 tasarım notu: FTX maruziyeti toplam varlığın %9'u ama özsermayenin 2,48 katı). LCR'nin asıl görevi toplu çekim dalgasını (bank run) yakalamaktır. Hafta 4 parametreleriyle seed LCR'si ≈ 4,9 olduğundan FTX dondurması tek başına LCR'yi 1,0'ın altına indirmez; `α`, haircut'lar ve erişim katmanı kuralları Hafta 6'da FTX replay'i üzerinde ölçülerek kalibre edilir ([ADR-0008](decisions/0008-sentetik-likidite-ve-slippage.md)). `limit_breaches` kaydı: `as_of`, değer, eşik, önceki/yeni durum, `price_snapshot_id`, `ledger_watermark`. "`offshore_ftx`'e yeni transferleri durdur" önerisi `action_requests`'e **`RED_PENDING_APPROVAL`** durumunda yazılır ve `breaches`'a yayınlanır.
 5. **`agent-runner`:** `get_limit_breach`, `get_exposure`, `get_price_history`, `get_news` araçlarını çağırır ve *Neden → Etki → Öneri* notu üretir. **Sayı doğrulaması:** nottaki her rakam araç çıktılarında birebir bulunmak zorundadır; bulunmazsa not reddedilir ve yeniden üretilir. Geçen not `POST /internal/notes` ile kaydedilir.
 6. **`dashboard`:** Risk sorumlusu ihlali, notu ve öneriyi görür. Onaylar veya reddeder; gerekçe zorunludur.
 7. **`api`:** Kararı `action_requests`'e yazar (kim, ne zaman, neden, hangi `as_of`), ardından `approvals` akışına yayınlar. `limit-engine` aksiyonu **`MITIGATED`** (ya da `REJECTED`) durumuna geçirir. Aksiyon durum makinesinin ayrıntıları ADR-0004'te kalibre edilir.
@@ -335,7 +335,7 @@ sequenceDiagram
     Note over RE: FTX maruziyeti 192,50 mn TL (2,48× özsermaye) değişmez;<br/>105 mn TL LCR payında 0 (FR-1.4), "beklenen varışlar"da
     Note over SIM: dondurma şoku: transfer_settled üretilmez
     RE->>RE: watermark > expected_by → OVERDUE (türetilmiş, yevmiye yok)
-    RE->>LE: metrics: LCR < 1,0 · stres kaybı / özsermaye eşik üstü
+    RE->>LE: metrics: stres kaybı / özsermaye eşik üstü · LCR düşer (destekleyici)
     LE->>PG: limit_breaches + action_requests (RED_PENDING_APPROVAL)
     LE->>AG: breaches (KIRMIZI)
     AG->>API: salt-okunur araçlar (get_limit_breach, get_exposure, …)
@@ -524,7 +524,7 @@ Mevcut `LedgerRepository.record_entry` her kayıt için yeni bağlantı açar; ~
 - **Gösterim:** Dashboard bayat değerleri gri rozetle gösterir. Agent araç çıktısında `stale` bayrağını görür ve notunda belirtmek zorundadır.
 - **Denetim (NFR-8):** `metric_snapshots`, `limit_breaches`, `action_requests` ve `agent_notes` satırlarının her biri `as_of`, `ledger_watermark`, `max_entry_id` ve `price_snapshot_id` taşır. Replay'de snapshot `(dataset_hash, as_of)` referansıyla temsil edilebilir.
 
-#### Hesaplama sıklığı (ADR-0002'de kalibre edilir)
+#### Hesaplama sıklığı ([ADR-0002](decisions/0002-streaming-ve-periyodik-metrikler.md))
 
 | Sıklık | Metrikler |
 |---|---|
