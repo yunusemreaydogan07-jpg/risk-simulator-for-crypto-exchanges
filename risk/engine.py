@@ -13,8 +13,8 @@ SYSTEM_DESIGN §2.2 (risk-engine row), §2.5 items 4–6, §2.6 frequency table,
   persisted content, so a crash between COMMIT and XADD loses nothing; consumers
   deduplicate by `event_id` (`metrics:<run_id>:<as_of>`) or `as_of`.
 
-Liquidity metrics (FR-5.2) plug in by registering a `MetricProvider`; see
-`TODO(liquidity)` in `default_providers()`.
+Liquidity metrics (FR-5.2: `lcr`, `slippage`) are registered by `default_providers()`
+from `risk.providers_liquidity`; further families plug in via `register_provider`.
 """
 
 from __future__ import annotations
@@ -225,18 +225,36 @@ class MarketRiskProvider:
         return MetricOutput(payload=d, stale_inputs=report.stale_inputs, partial=report.partial)
 
 
-def default_providers() -> list[MetricProvider]:
-    """Built-in providers, in registration order.
+def default_providers(
+    *,
+    dsn: str | None = None,
+    liquidity_multiplier: Decimal | int | str | None = None,
+    order_book_source: Any = None,
+    frozen_counterparties: Iterable[str] = (),
+    stress_notional_try: Decimal | int | str | None = Decimal("10000000"),
+) -> list[MetricProvider]:
+    """Built-in providers: valuation, net open position, market risk (hourly), and the
+    FR-5.2 liquidity providers `lcr` and `slippage` (every epoch, SYSTEM_DESIGN §2.6).
 
-    TODO(liquidity): register the FR-5.2 providers here (or via
-    `RiskEngine.register_provider`) once `risk/liquidity.py` is integrated, e.g. an
-    `"lcr"` provider with schedule `"epoch"` (SYSTEM_DESIGN §2.6: LCR every epoch) and a
-    `"slippage"` provider (per simulated minute, i.e. `"epoch"` in replay). They receive
-    `MetricContext` (snapshot, `mtm.get_account_balances()` for access tiers, as_of)
-    and must return `MetricOutput`. This module intentionally does not import
-    `risk.liquidity`.
+    `dsn=None` keeps everything PG-free: LCR then sees no open transfers and reports
+    `open_transfers_source: "none"`.
     """
-    return [ValuationProvider(), NetOpenPositionProvider(), MarketRiskProvider()]
+    # Imported lazily: risk.providers_liquidity imports MetricContext/MetricOutput from here.
+    from risk.providers_liquidity import LcrProvider, SlippageProvider
+
+    return [
+        ValuationProvider(),
+        NetOpenPositionProvider(),
+        MarketRiskProvider(),
+        LcrProvider(dsn=dsn, frozen_counterparties=frozen_counterparties),
+        SlippageProvider(
+            liquidity_multiplier=(
+                liquidity_multiplier if liquidity_multiplier is not None else Decimal("1")
+            ),
+            order_book_source=order_book_source,
+            stress_notional_try=stress_notional_try,
+        ),
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -281,6 +299,9 @@ class RiskEngine:
         pricing_config_path: Path | str = DEFAULT_PRICING_CONFIG_PATH,
         consumer_name: str = "risk-engine-1",
         providers: Sequence[MetricProvider] | None = None,
+        liquidity_multiplier: Decimal | int | str | None = None,
+        order_book_source: Any = None,
+        frozen_counterparties: Iterable[str] = (),
     ) -> None:
         self.stream_client = stream_client
         self.dsn = dsn
@@ -299,7 +320,14 @@ class RiskEngine:
             self.market_config.sample_period_minutes, self.market_config.lookback_days
         )
         self._providers: dict[str, MetricProvider] = {}
-        for p in providers if providers is not None else default_providers():
+        if providers is None:
+            providers = default_providers(
+                dsn=dsn,
+                liquidity_multiplier=liquidity_multiplier,
+                order_book_source=order_book_source,
+                frozen_counterparties=frozen_counterparties,
+            )
+        for p in providers:
             self.register_provider(p)
         self.last_epoch: datetime | None = None
         self.last_hourly_as_of: datetime | None = None
@@ -319,6 +347,13 @@ class RiskEngine:
         return dict(self._providers)
 
     # -- lifecycle ----------------------------------------------------------
+
+    def close(self) -> None:
+        """Release provider resources (e.g. the LCR read-only PG connection)."""
+        for provider in self._providers.values():
+            closer = getattr(provider, "close", None)
+            if callable(closer):
+                closer()
 
     @property
     def mtm(self) -> MarkToMarketEngine:
@@ -534,6 +569,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Seed the VaR price history buffer from PG price_ticks at startup",
     )
+    parser.add_argument(
+        "--liquidity-multiplier",
+        default=None,
+        help="Synthetic order-book depth multiplier (<1 in crisis), decimal string",
+    )
+    parser.add_argument(
+        "--frozen-counterparty",
+        action="append",
+        default=[],
+        help="Counterparty treated as frozen in LCR (repeatable, e.g. offshore_ftx)",
+    )
     parser.add_argument("--block-ms", type=int, default=200, help="XREADGROUP block (ms)")
     parser.add_argument("--once", action="store_true", help="Process available messages once and exit")
     args = parser.parse_args(argv)
@@ -559,6 +605,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         market_config=market_config,
         pricing_config_path=args.config,
         consumer_name=args.consumer,
+        liquidity_multiplier=args.liquidity_multiplier,
+        frozen_counterparties=args.frozen_counterparty,
     )
     engine.initialize(load_prices_from_pg=True, history_from_pg=args.history_from_pg)
     try:
@@ -579,6 +627,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             if not results:
                 time.sleep(0.05)
     finally:
+        engine.close()
         redis_client.close()
 
 

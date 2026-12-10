@@ -59,11 +59,10 @@ def engine_db_dsn() -> str:
     return ensure_test_database(ADMIN_DSN, ENGINE_DB_NAME)
 
 
-@pytest.fixture()
-def seeded_engine_db(engine_db_dsn: str) -> str:
-    apply_week4_migrations(engine_db_dsn)
-    bootstrap_week2_accounts(engine_db_dsn, seed_path=SEED_PATH, locations_path=LOCATIONS_PATH)
-    with psycopg.connect(engine_db_dsn) as conn:
+def _reset_engine_db(dsn: str) -> None:
+    apply_week4_migrations(dsn)
+    bootstrap_week2_accounts(dsn, seed_path=SEED_PATH, locations_path=LOCATIONS_PATH)
+    with psycopg.connect(dsn) as conn:
         conn.execute(
             """
             TRUNCATE TABLE
@@ -78,7 +77,12 @@ def seeded_engine_db(engine_db_dsn: str) -> str:
             RESTART IDENTITY CASCADE
             """
         )
-    bootstrap_week2_accounts(engine_db_dsn, seed_path=SEED_PATH, locations_path=LOCATIONS_PATH)
+    bootstrap_week2_accounts(dsn, seed_path=SEED_PATH, locations_path=LOCATIONS_PATH)
+
+
+@pytest.fixture()
+def seeded_engine_db(engine_db_dsn: str) -> str:
+    _reset_engine_db(engine_db_dsn)
     return engine_db_dsn
 
 
@@ -106,7 +110,15 @@ class _Feeder:
         self.batch_seq = 0
         self.prev_wm: datetime = SEED_TIME
 
-    def epoch(self, e: datetime, *, btc_usdt: str = "100000", usdt_try: str = "35") -> None:
+    def epoch(
+        self,
+        e: datetime,
+        *,
+        btc_usdt: str = "100000",
+        usdt_try: str = "35",
+        deltas: list[dict[str, str]] | None = None,
+        max_entry_id: int = 1,
+    ) -> None:
         prices = dict(BASELINE_USDT, BTC=btc_usdt)
         seq = int(e.timestamp())
         for i, (asset, px) in enumerate(sorted(prices.items())):
@@ -160,8 +172,8 @@ class _Feeder:
                     "batch_seq": self.batch_seq,
                     "prev_watermark": self.prev_wm.isoformat(),
                     "watermark": e.isoformat(),
-                    "max_entry_id": 1,
-                    "deltas": [],
+                    "max_entry_id": max_entry_id,
+                    "deltas": deltas or [],
                 },
             ),
         )
@@ -230,7 +242,7 @@ def test_epoch_publishes_single_metrics_message_and_persists_rows(
     assert [r.as_of for r in results] == [e1]
     res = results[0]
     assert res.hourly is False
-    assert set(res.inserted_kinds) == {"valuation", "net_open_position"}
+    assert set(res.inserted_kinds) == {"valuation", "net_open_position", "lcr", "slippage"}
 
     msgs = _metrics_messages(redis_db7, sc)
     assert len(msgs) == 1
@@ -244,7 +256,7 @@ def test_epoch_publishes_single_metrics_message_and_persists_rows(
     assert p["as_of"] == e1.isoformat()
     assert p["run_id"] == "re-epoch"
     assert p["ledger_watermark"] == e1.isoformat()
-    assert p["kinds"] == ["net_open_position", "valuation"]
+    assert p["kinds"] == ["lcr", "net_open_position", "slippage", "valuation"]
     assert p["hourly"] is False
     assert p["stale"] is False and p["stale_inputs"] == []
     assert isinstance(p["price_snapshot_id"], int)
@@ -255,7 +267,7 @@ def test_epoch_publishes_single_metrics_message_and_persists_rows(
     assert Decimal(p["metrics"]["valuation"]["house_equity_try"]) == Decimal("77750000")
 
     rows = MetricStore(seeded_engine_db).fetch_metric_rows("re-epoch", e1)
-    assert [r["kind"] for r in rows] == ["net_open_position", "valuation"]
+    assert [r["kind"] for r in rows] == ["lcr", "net_open_position", "slippage", "valuation"]
     for row in rows:
         assert row["price_snapshot_id"] == p["price_snapshot_id"]
         assert row["ledger_watermark"] == e1
@@ -278,13 +290,13 @@ def test_reprocessing_same_epoch_is_idempotent_and_republishes_persisted_payload
     first = eng.process_once()[0]
     snapshot = eng.valuation.latest_snapshot
     assert snapshot is not None
-    assert _row_count(seeded_engine_db, "re-idem") == 2
+    assert _row_count(seeded_engine_db, "re-idem") == 4
 
     # Same epoch again (e.g. redelivery after restart): no new rows, same content.
     again = eng.process_snapshot(snapshot)
     assert again.inserted_kinds == ()
     assert again.payload == first.payload
-    assert _row_count(seeded_engine_db, "re-idem") == 2
+    assert _row_count(seeded_engine_db, "re-idem") == 4
 
     # A fresh engine on the same run_id (restart) recomputing E1 also changes nothing.
     eng2, _ = _engine(seeded_engine_db, redis_db7, "re-idem")
@@ -319,7 +331,9 @@ def test_hourly_market_risk_only_on_hour_boundary_by_watermark(
     assert [r.hourly for r in results] == [False, False, False, True, False]
 
     hourly = results[3].payload
-    assert hourly["kinds"] == ["market_risk", "net_open_position", "valuation"]
+    assert hourly["kinds"] == [
+        "lcr", "market_risk", "net_open_position", "slippage", "valuation"
+    ]
     mr = hourly["metrics"]["market_risk"]
     assert set(mr["var"]) == {"historical", "parametric", "parametric_ewma"}
     for method in mr["var"].values():
@@ -379,7 +393,7 @@ def test_dual_write_order_pg_before_xadd_and_crash_recovery(
     with pytest.raises(redis.ConnectionError):
         eng.process_once()
     assert calls == ["pg", "xadd"]
-    assert _row_count(seeded_engine_db, "re-order") == 2  # committed before XADD
+    assert _row_count(seeded_engine_db, "re-order") == 4  # committed before XADD
     assert _metrics_messages(redis_db7, sc) == []
 
     snapshot = eng.valuation.latest_snapshot
@@ -429,8 +443,8 @@ def test_custom_provider_plugs_in_and_stale_propagates(
 ) -> None:
     eng, sc = _engine(seeded_engine_db, redis_db7, "re-plugin")
 
-    class DummyLcr:
-        name = "lcr"
+    class DummyPlugin:
+        name = "dummy_plugin"
         schedule = "epoch"
 
         def compute(self, ctx: MetricContext) -> MetricOutput:
@@ -439,19 +453,19 @@ def test_custom_provider_plugs_in_and_stale_propagates(
                 stale_inputs=frozenset({"bank_feed"}),
             )
 
-    eng.register_provider(DummyLcr())
+    eng.register_provider(DummyPlugin())
     with pytest.raises(ValueError):
-        eng.register_provider(DummyLcr())
+        eng.register_provider(DummyPlugin())
 
     e1 = datetime(2022, 11, 8, 12, 1, tzinfo=timezone.utc)
     _Feeder(sc).epoch(e1)
     res = eng.process_once()[0]
-    assert res.payload["metrics"]["lcr"] == {"as_of_minute": 1, "ratio": "1.25"}
+    assert res.payload["metrics"]["dummy_plugin"] == {"as_of_minute": 1, "ratio": "1.25"}
     assert res.payload["stale_inputs"] == ["bank_feed"]
     assert res.payload["stale"] is True
     rows = MetricStore(seeded_engine_db).fetch_metric_rows("re-plugin", e1)
-    lcr = [r for r in rows if r["kind"] == "lcr"][0]
-    assert lcr["stale_inputs"] == ["bank_feed"]
+    plug = [r for r in rows if r["kind"] == "dummy_plugin"][0]
+    assert plug["stale_inputs"] == ["bank_feed"]
 
 
 def test_price_history_buffer_keeps_last_close_per_bucket_and_trims() -> None:
@@ -495,3 +509,257 @@ def test_cli_once_processes_available_epochs(
     mr = p["metrics"]["market_risk"]
     assert mr["config"]["sample_period_minutes"] == 60
     assert mr["var"]["historical"]["insufficient_data"] is True  # no pre-history in replay
+
+
+# ---------------------------------------------------------------------------
+# Liquidity providers (lcr, slippage)
+# ---------------------------------------------------------------------------
+
+
+def test_epoch_includes_lcr_and_slippage_kinds(
+    seeded_engine_db: str, redis_db7: redis.Redis
+) -> None:
+    eng, sc = _engine(seeded_engine_db, redis_db7, "re-liq")
+    e1 = datetime(2022, 11, 8, 12, 1, tzinfo=timezone.utc)
+    _Feeder(sc).epoch(e1)
+    res = eng.process_once()[0]
+    eng.close()
+
+    lcr = res.payload["metrics"]["lcr"]
+    assert lcr["open_transfers_source"] == "postgres"
+    assert lcr["as_of"] == e1.isoformat()
+    assert Decimal(lcr["lcr"]) > 0
+    assert lcr["band"] in {"green", "yellow", "red"}
+    assert lcr["frozen_counterparties"] == []
+    assert Decimal(lcr["customer_liabilities_try"]) == Decimal("2043000000")
+
+    slip = res.payload["metrics"]["slippage"]
+    assert slip["usdt_try"] == "35"
+    assert slip["liquidity_multiplier"] == "1"
+    btc = slip["assets"]["BTC"]
+    assert btc["book_kind"] == "synthetic"
+    assert btc["quote_asset"] == "USDT"
+    assert Decimal(btc["position"]["mid"]) == Decimal("100000")
+    assert btc["position"]["side"] == "sell"
+    assert Decimal(btc["position"]["requested_qty"]) == Decimal("10")
+    assert Decimal(btc["position"]["cost_try"]) > 0
+    usdt = slip["assets"]["USDT"]
+    assert usdt["quote_asset"] == "TRY" and Decimal(usdt["position"]["mid"]) == Decimal("35")
+    sol = slip["assets"]["SOL"]
+    assert sol["position"] is None  # house is flat in SOL
+    assert Decimal(sol["stress_notional"]["notional_try"]) == Decimal("10000000")
+    total = sum(
+        Decimal(a["position"]["cost_try"])
+        for a in slip["assets"].values()
+        if a["position"] is not None
+    )
+    assert Decimal(slip["total_position_cost_try"]) == total
+
+    rows = {r["kind"]: r for r in MetricStore(seeded_engine_db).fetch_metric_rows("re-liq", e1)}
+    assert rows["lcr"]["payload"] == lcr
+    assert rows["slippage"]["payload"] == slip
+
+
+def _run_akis_c(dsn: str, r: redis.Redis, run_id: str) -> list[dict[str, Any]]:
+    """Pre-transfer epoch, transfer initiated, waiting, then OVERDUE (expected_by passed)."""
+    from ledger.models import JournalEntrySpec, PostingSpec
+    from ledger.repository import LedgerRepository
+
+    eng, sc = _engine(dsn, r, run_id)
+    feeder = _Feeder(sc)
+    t_pre = datetime(2022, 11, 8, 12, 0, tzinfo=timezone.utc)
+    t0 = datetime(2022, 11, 8, 12, 1, tzinfo=timezone.utc)
+    # Process epoch by epoch: ValuationService applies every ledger delta read in a batch
+    # before evaluating ready epochs (see report), so feed/process one epoch at a time.
+    results = []
+    feeder.epoch(t_pre)
+    results += eng.process_once()
+
+    corr = f"{run_id}-ftx-withdraw"
+    entry = LedgerRepository(dsn=dsn).record_entry(
+        JournalEntrySpec(
+            idempotency_key=f"sim:{corr}",
+            entry_type="internal_transfer_initiated",
+            event_time=t0,
+            postings=[
+                PostingSpec("assets:offshore_ftx", "USDT", Decimal("-3000000")),
+                PostingSpec("assets:in_transit:offshore_ftx", "USDT", Decimal("3000000")),
+            ],
+        )
+    )
+    with psycopg.connect(dsn) as conn:
+        conn.execute(
+            """
+            INSERT INTO internal_transfers (
+                correlation_id, source_account_code, dest_account_code,
+                in_transit_account_code, counterparty_ref, asset, amount, status,
+                initiated_at, expected_by, initiated_entry_id
+            ) VALUES (%s, 'assets:offshore_ftx', 'assets:hot_wallet',
+                      'assets:in_transit:offshore_ftx', 'assets:offshore_ftx', 'USDT',
+                      3000000, 'INITIATED', %s, %s, %s)
+            """,
+            (corr, t0, t0 + timedelta(minutes=30), entry.entry_id),
+        )
+    feeder.epoch(
+        t0,
+        deltas=[
+            {"account": "assets:offshore_ftx", "asset": "USDT", "amount": "-3000000"},
+            {"account": "assets:in_transit:offshore_ftx", "asset": "USDT", "amount": "3000000"},
+        ],
+        max_entry_id=entry.entry_id,
+    )
+    results += eng.process_once()
+    for minutes in (10, 31):
+        feeder.epoch(t0 + timedelta(minutes=minutes), max_entry_id=entry.entry_id)
+        results += eng.process_once()
+    eng.close()
+    assert [x.as_of for x in results] == [
+        t_pre, t0, t0 + timedelta(minutes=10), t0 + timedelta(minutes=31)
+    ]
+    return [x.payload["metrics"]["lcr"] for x in results]
+
+
+def test_overdue_transfer_freezes_offshore_ftx_and_lowers_lcr_akis_c(
+    seeded_engine_db: str, redis_db7: redis.Redis
+) -> None:
+    pre, initiated, waiting, late = _run_akis_c(seeded_engine_db, redis_db7, "re-akisc")
+
+    assert pre["frozen_counterparties"] == [] and pre["expected_arrivals"] == []
+    # FR-1.4: 105M TRY moved to in_transit counts 0 in H while still expected.
+    assert Decimal(waiting["in_transit_try"]) == Decimal("105000000")
+    assert [a["correlation_id"] for a in waiting["expected_arrivals"]] == ["re-akisc-ftx-withdraw"]
+    assert waiting["overdue"] == [] and waiting["frozen_counterparties"] == []
+    assert Decimal(waiting["lcr"]) < Decimal(pre["lcr"])
+    assert initiated["lcr"] == waiting["lcr"]
+
+    # Akış C: past expected_by -> OVERDUE, offshore_ftx frozen, LCR drops further.
+    assert late["expected_arrivals"] == []
+    assert [o["correlation_id"] for o in late["overdue"]] == ["re-akisc-ftx-withdraw"]
+    assert late["overdue"][0]["overdue_seconds"] == 60
+    assert late["frozen_counterparties"] == ["assets:offshore_ftx"]
+    ftx = late["by_location"]["assets:offshore_ftx"]
+    assert ftx["access"]["status"] == "frozen"
+    assert Decimal(ftx["liquid_try"]) == 0
+    assert Decimal(late["lcr"]) < Decimal(waiting["lcr"])
+
+
+def test_akis_c_lcr_is_deterministic_across_runs(
+    seeded_engine_db: str, redis_db7: redis.Redis
+) -> None:
+    a = _run_akis_c(seeded_engine_db, redis_db7, "re-akisc-a")
+    _reset_engine_db(seeded_engine_db)  # second run starts from the same seed ledger
+    b = _run_akis_c(seeded_engine_db, redis_db7, "re-akisc-b")
+
+    def norm(p: dict[str, Any]) -> str:
+        text = json.dumps(p, sort_keys=True)
+        return text.replace("re-akisc-a", "RUN").replace("re-akisc-b", "RUN")
+
+    assert Decimal(a[-1]["lcr"]) < Decimal(a[0]["lcr"])
+
+    assert [norm(x) for x in a] == [norm(x) for x in b]
+
+
+def test_lcr_provider_without_dsn_and_default_providers_pg_free() -> None:
+    from types import SimpleNamespace
+
+    from risk.engine import default_providers
+    from risk.providers_liquidity import LcrProvider
+    from valuation.models import ValuationSnapshot
+
+    names = [p.name for p in default_providers(dsn=None)]
+    assert names == ["valuation", "net_open_position", "market_risk", "lcr", "slippage"]
+
+    as_of = datetime(2022, 11, 8, 12, 0, tzinfo=timezone.utc)
+    provider = LcrProvider(dsn=None)
+    assert provider.open_transfers(as_of) == ([], "none")
+    snap = ValuationSnapshot(
+        as_of=as_of,
+        ledger_watermark=as_of,
+        max_entry_id=0,
+        total_assets_try=Decimal("0"),
+        customer_liabilities_try=Decimal("0"),
+        house_equity_try=Decimal("0"),
+        by_location={},
+        by_asset={},
+        by_counterparty={},
+    )
+    ctx = SimpleNamespace(
+        as_of=as_of, snapshot=snap, mtm=SimpleNamespace(get_account_balances=lambda: [])
+    )
+    out = provider.compute(ctx)  # type: ignore[arg-type]
+    assert out.payload["open_transfers_source"] == "none"
+    assert out.payload["lcr"] is None
+
+
+def _slippage_ctx(as_of: datetime) -> Any:
+    from types import SimpleNamespace
+
+    from valuation.models import AssetValuation, PricePoint, ValuationSnapshot
+
+    def av(asset: str, qty: str, px: str) -> AssetValuation:
+        q, p = Decimal(qty), Decimal(px)
+        return AssetValuation(
+            asset=asset, price_try=p, assets_qty=q, assets_try=q * p,
+            liabilities_qty=Decimal("0"), liabilities_try=Decimal("0"),
+            house_equity_qty=q, house_equity_try=q * p,
+            net_open_position_qty=q, net_open_position_try=q * p,
+        )
+
+    snap = ValuationSnapshot(
+        as_of=as_of,
+        ledger_watermark=as_of,
+        max_entry_id=0,
+        total_assets_try=Decimal("0"),
+        customer_liabilities_try=Decimal("0"),
+        house_equity_try=Decimal("0"),
+        by_location={},
+        by_asset={"BTC": av("BTC", "-2", "3500000"), "TRY": av("TRY", "5", "1")},
+        by_counterparty={},
+        prices_used={"USDT/TRY": PricePoint("USDT", "TRY", Decimal("35"), as_of)},
+    )
+    return SimpleNamespace(as_of=as_of, snapshot=snap)
+
+
+def test_slippage_live_book_cache_fallback_and_liquidity_multiplier() -> None:
+    from ingest.clients import OrderBookDepth
+    from risk.providers_liquidity import LatestOrderBookCache, SlippageProvider
+
+    as_of = datetime(2022, 11, 8, 12, 0, tzinfo=timezone.utc)
+    ctx = _slippage_ctx(as_of)
+
+    calm = SlippageProvider(stress_notional_try=None).compute(ctx).payload
+    crisis = SlippageProvider(liquidity_multiplier="0.25", stress_notional_try=None).compute(ctx)
+    btc_calm = calm["assets"]["BTC"]["position"]
+    assert btc_calm["side"] == "buy"  # short position is covered by buying
+    assert Decimal(btc_calm["requested_qty"]) == Decimal("2")
+    assert "TRY" not in calm["assets"]
+    assert Decimal(crisis.payload["assets"]["BTC"]["position"]["cost_try"]) > Decimal(
+        btc_calm["cost_try"]
+    )
+
+    book = OrderBookDepth(
+        source="binance",
+        asset="BTC",
+        quote_asset="USDT",
+        event_time=as_of - timedelta(seconds=5),
+        bids=[(Decimal("99990"), Decimal("5"))],
+        asks=[(Decimal("100010"), Decimal("1")), (Decimal("100100"), Decimal("5"))],
+    )
+    fetched: list[str] = []
+
+    def fetch(asset: str) -> OrderBookDepth | None:
+        fetched.append(asset)
+        return book if asset == "BTC" else None
+
+    cache = LatestOrderBookCache(fetch, max_age=timedelta(seconds=30))
+    live = SlippageProvider(order_book_source=cache, stress_notional_try=None).compute(ctx)
+    pos = live.payload["assets"]["BTC"]
+    assert pos["book_kind"] == "live" and pos["book_source"] == "binance"
+    # buy 2 BTC: 1 @ 100010 + 1 @ 100100, mid 100000 -> cost 110 USDT = 3850 TRY
+    assert Decimal(pos["position"]["cost_try"]) == Decimal("3850")
+    assert fetched == ["BTC"]
+
+    stale_cache = LatestOrderBookCache(max_age=timedelta(seconds=1))
+    stale_cache.update(book)
+    fallback = SlippageProvider(order_book_source=stale_cache).compute(ctx)
+    assert fallback.payload["assets"]["BTC"]["book_kind"] == "synthetic"
