@@ -275,8 +275,7 @@ class CounterpartyProvider:
     def compute(self, ctx: MetricContext) -> MetricOutput:
         from risk.engine import MetricOutput
 
-        accounts = getattr(ctx.mtm, "_accounts", None) or {}
-        categories = {code: meta.category for code, meta in accounts.items()}
+        categories = {code: meta.category for code, meta in ctx.mtm.account_meta().items()}
         report = compute_counterparty_exposure(
             ctx.mtm.get_account_balances(), ctx.snapshot, account_categories=categories
         )

@@ -349,7 +349,8 @@ def test_hourly_market_risk_only_on_hour_boundary_by_watermark(
 
     hourly = results[3].payload
     assert hourly["kinds"] == [
-        "counterparty", "lcr", "market_risk", "net_open_position", "slippage", "valuation"
+        "counterparty", "lcr", "market_risk", "net_open_position", "slippage", "stress",
+        "valuation",
     ]
     mr = hourly["metrics"]["market_risk"]
     assert set(mr["var"]) == {"historical", "parametric", "parametric_ewma"}
@@ -359,6 +360,8 @@ def test_hourly_market_risk_only_on_hour_boundary_by_watermark(
         assert Decimal(method["es_try"]) >= Decimal(method["var_try"]) > 0
     assert results[4].payload["last_hourly_as_of"] == epochs[3].isoformat()
     assert "market_risk" not in results[4].payload["metrics"]
+    assert "stress" not in results[4].payload["metrics"]
+    assert Decimal(hourly["metrics"]["stress"]["worst_loss_to_equity"]) > 0
 
     with psycopg.connect(seeded_engine_db) as conn:
         kinds = conn.execute(
@@ -706,7 +709,8 @@ def test_lcr_provider_without_dsn_and_default_providers_pg_free() -> None:
 
     names = [p.name for p in default_providers(dsn=None)]
     assert names == [
-        "valuation", "net_open_position", "market_risk", "lcr", "slippage", "counterparty"
+        "valuation", "net_open_position", "market_risk", "lcr", "slippage", "counterparty",
+        "stress",
     ]
 
     as_of = datetime(2022, 11, 8, 12, 0, tzinfo=timezone.utc)

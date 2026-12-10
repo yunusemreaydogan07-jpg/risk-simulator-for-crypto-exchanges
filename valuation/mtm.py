@@ -422,6 +422,10 @@ class MarkToMarketEngine:
         self._rebuild_all_from_pg(dsn, as_of=target_as_of)
         return False
 
+    def account_meta(self) -> dict[str, AccountMeta]:
+        """Chart-of-accounts metadata (`code -> AccountMeta`) loaded from PG, as a copy."""
+        return dict(self._accounts)
+
     def get_account_balances(self) -> list[AccountBalanceState]:
         """Return non-zero in-memory account balances with account metadata."""
         states: list[AccountBalanceState] = []

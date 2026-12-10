@@ -641,29 +641,28 @@ def test_db_constraints_protect_state_machine(clean_db: str, r11: redis.Redis) -
             )
 
 
-def test_real_risk_engine_metrics_feed_limit_engine(clean_db: str, r11: redis.Redis) -> None:
-    """Seed balance sheet through the real risk-engine: every evaluated limit is GREEN and
-    the counterparty limit sees FTX = 2.48x equity (RFC §5: naive rule stays GREEN)."""
+def _real_risk_epoch(
+    dsn: str, r: redis.Redis, run: str, e: datetime, *, frozen: tuple[str, ...] = ()
+) -> tuple[StreamClient, list[Any]]:
+    """Seed ledger + one epoch of seed prices through the real risk-engine."""
     from risk.engine import RiskEngine
     from risk.market_models import MarketRiskConfig
     from risk.store import apply_week4_migrations
 
-    apply_week4_migrations(clean_db)
-    bootstrap_week2_accounts(clean_db, seed_path=SEED_PATH, locations_path=LOCATIONS_PATH)
-    with psycopg.connect(clean_db) as conn:
+    apply_week4_migrations(dsn)
+    bootstrap_week2_accounts(dsn, seed_path=SEED_PATH, locations_path=LOCATIONS_PATH)
+    with psycopg.connect(dsn) as conn:
         conn.execute(
             "TRUNCATE TABLE metric_snapshots, price_snapshots, price_ticks, ledger_watermarks, "
             "internal_transfers, postings, journal_entries, accounts RESTART IDENTITY CASCADE"
         )
-    bootstrap_week2_accounts(clean_db, seed_path=SEED_PATH, locations_path=LOCATIONS_PATH)
+    bootstrap_week2_accounts(dsn, seed_path=SEED_PATH, locations_path=LOCATIONS_PATH)
 
-    run = "lim-real"
-    sc = StreamClient(redis_client=r11, run_id=run)
-    risk = RiskEngine(stream_client=sc, dsn=clean_db, pricing_config_path=PRICING_PATH,
+    sc = StreamClient(redis_client=r, run_id=run)
+    risk = RiskEngine(stream_client=sc, dsn=dsn, pricing_config_path=PRICING_PATH,
                       market_config=MarketRiskConfig(min_observations=30, lookback_days=60),
-                      consumer_name="risk-lim-real")
+                      consumer_name=f"risk-{run}", frozen_counterparties=frozen)
     risk.initialize()
-    e = SEED_TIME + timedelta(minutes=5)
     prices = {"BTC": "100000", "ETH": "3000", "USDC": "1", "SOL": "200", "FTT": "20"}
     for i, (asset, px) in enumerate(sorted(prices.items())):
         sc.publish("prices", EventEnvelope(
@@ -680,14 +679,26 @@ def test_real_risk_engine_metrics_feed_limit_engine(clean_db: str, r11: redis.Re
         seq=1, run_id=run, payload={"batch_seq": 1, "prev_watermark": SEED_TIME.isoformat(),
                                     "watermark": e.isoformat(), "max_entry_id": 1,
                                     "deltas": []}))
-    out = risk.process_once()
-    risk.close()
+    try:
+        out = risk.process_once()
+    finally:
+        risk.close()
+    return sc, out
+
+
+def test_real_risk_engine_metrics_feed_limit_engine(clean_db: str, r11: redis.Redis) -> None:
+    """Seed balance sheet through the real risk-engine: every evaluated limit is GREEN and
+    the counterparty limit sees FTX = 2.48x equity (RFC §5: naive rule stays GREEN)."""
+    run = "lim-real"
+    sc, out = _real_risk_epoch(clean_db, r11, run, SEED_TIME + timedelta(minutes=5))
     assert len(out) == 1 and "counterparty" in out[0].payload["metrics"]
+    assert "stress" not in out[0].payload["metrics"]  # not an hourly epoch
 
     eng = LimitEngine(stream_client=sc, dsn=clean_db, consumer_name="le-real")
     eng.initialize()
     res = eng.process_once()
     assert len(res.metrics) == 1 and res.breaches == []
+    assert "stress.worst_loss_to_equity" in res.metrics[0].missing
     st = eng.current_status()
     assert Decimal(st["counterparty.max_exposure_to_equity"]["last_value"]).quantize(
         Decimal("0.01")) == Decimal("2.48")
@@ -700,3 +711,40 @@ def test_real_risk_engine_metrics_feed_limit_engine(clean_db: str, r11: redis.Re
     assert Decimal(st["liquidity.lcr"]["last_value"]) > Decimal("1.5")
     assert all(v["colour"] == "GREEN" for v in st.values())
     assert LimitStore(clean_db).latest_breaches(run) == {}
+
+
+@pytest.mark.parametrize(
+    "frozen, expected_ratio, colour, status",
+    [
+        ((), Decimal("0.25"), "GREEN", "GREEN"),
+        (("assets:offshore_ftx",), Decimal("2.48"), "RED", "RED_PENDING_APPROVAL"),
+    ],
+)
+def test_real_hourly_stress_metric_drives_stress_limit(
+    clean_db: str, r11: redis.Redis, frozen: tuple[str, ...], expected_ratio: Decimal,
+    colour: str, status: str,
+) -> None:
+    """Hourly epoch: the real StressProvider publishes `stress.worst_loss_to_equity` and the
+    limit-engine evaluates it (seed ~0.248 GREEN; FTX frozen ~2.48 RED, ADR-0004/0006)."""
+    run = "lim-stress-" + ("frozen" if frozen else "seed")
+    sc, out = _real_risk_epoch(clean_db, r11, run, SEED_TIME + timedelta(hours=1), frozen=frozen)
+    assert len(out) == 1 and out[0].hourly
+    ratio = Decimal(out[0].payload["metrics"]["stress"]["worst_loss_to_equity"])
+    assert ratio.quantize(Decimal("0.01")) == expected_ratio
+
+    eng = LimitEngine(stream_client=sc, dsn=clean_db, consumer_name=f"le-{run}")
+    eng.initialize()
+    res = eng.process_once()
+    assert "stress.worst_loss_to_equity" not in res.metrics[0].missing
+    st = eng.current_status()["stress.worst_loss_to_equity"]
+    assert Decimal(st["last_value"]) == ratio
+    assert (st["colour"], st["status"]) == (colour, status)
+    if colour == "RED":
+        acts = action_rows(clean_db, run, "stress.worst_loss_to_equity")
+        assert sorted((a["action_type"], a["status"]) for a in acts) == [
+            ("alert", "NOTIFIED"),
+            ("hedge_suggestion", "PENDING_APPROVAL"),
+            ("stop_new_transfers", "PENDING_APPROVAL"),
+        ]
+        stop = next(a for a in acts if a["action_type"] == "stop_new_transfers")
+        assert stop["target"] == "assets:offshore_ftx"

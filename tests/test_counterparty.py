@@ -147,6 +147,10 @@ def test_owner_with_only_in_transit_balance_keeps_category(cp_dsn: str) -> None:
         price_history=PriceHistoryBuffer(60, 30), market_config=MarketRiskConfig(),
         is_hourly=False,
     )
+    meta = eng.account_meta()
+    assert meta["assets:mm_2"].category == "market_maker"
+    meta.clear()  # a copy: the engine's chart of accounts is untouched
+    assert eng.account_meta()
     out = provider.compute(ctx)
     mm2 = out.payload["counterparties"]["assets:mm_2"]
     assert mm2["category"] == "market_maker"

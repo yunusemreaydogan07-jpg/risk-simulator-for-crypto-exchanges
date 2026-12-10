@@ -15,7 +15,8 @@ SYSTEM_DESIGN §2.2 (risk-engine row), §2.5 items 4–6, §2.6 frequency table,
 
 Liquidity metrics (FR-5.2: `lcr`, `slippage`) are registered by `default_providers()`
 from `risk.providers_liquidity`, counterparty/concentration (FR-5.3: `counterparty`) from
-`risk.counterparty`; further families plug in via `register_provider`.
+`risk.counterparty`, stress scenarios (FR-5.4: `stress`, hourly) from
+`risk.providers_stress`; further families plug in via `register_provider`.
 """
 
 from __future__ import annotations
@@ -236,7 +237,8 @@ def default_providers(
 ) -> list[MetricProvider]:
     """Built-in providers: valuation, net open position, market risk (hourly), the
     FR-5.2 liquidity providers `lcr` and `slippage` and the FR-5.3 `counterparty`
-    exposure/concentration provider (every epoch, SYSTEM_DESIGN §2.6).
+    exposure/concentration provider (every epoch) and the FR-5.4 `stress` provider
+    (hourly, ADR-0006) (SYSTEM_DESIGN §2.6).
 
     `dsn=None` keeps everything PG-free: LCR then sees no open transfers and reports
     `open_transfers_source: "none"`.
@@ -244,6 +246,7 @@ def default_providers(
     # Imported lazily: provider modules import MetricContext/MetricOutput from here.
     from risk.counterparty import CounterpartyProvider
     from risk.providers_liquidity import LcrProvider, SlippageProvider
+    from risk.providers_stress import StressProvider
 
     return [
         ValuationProvider(),
@@ -258,6 +261,7 @@ def default_providers(
             stress_notional_try=stress_notional_try,
         ),
         CounterpartyProvider(),
+        StressProvider(dsn=dsn, frozen_counterparties=frozen_counterparties),
     ]
 
 
