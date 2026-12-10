@@ -1,0 +1,133 @@
+# Stress scenarios (FR-5.4, FR-5.5) — see docs/decisions/0006-stres-altinda-korelasyon.md
+# Run hourly (watermark-driven, ADR-0002) on the CURRENT balance sheet by
+# risk.stress.run_stress / risk.providers_stress.StressProvider (kind "stress").
+# All numbers are decimal strings (ADR-0003: no floats). Adding a scenario is a YAML
+# change only (NFR-13).
+#
+# Scenario fields (all optional except the key):
+#   description            free text
+#   weight                 plausibility in [0, 1]; early-warning loss = weight × loss.
+#                          Counterparty signals (below) can raise it dynamically.
+#   price_shocks           relative ASSET/USDT change, e.g. BTC: "-0.30" (= -30 %)
+#   default_crypto_shock   shock for every crypto asset without an explicit one (also used,
+#                          volatility-scaled, for a what-if listed asset)
+#   depegs                 absolute stressed ASSET/USDT of a stablecoin, e.g. USDC: "0.87"
+#   usdt_try_shock         relative USDT/TRY change; moves every non-TRY asset
+#                          (TRY price = ASSET/USDT × USDT/TRY, SYSTEM_DESIGN §2.6)
+#   counterparty_defaults  counterparty -> recovery rate in [0, 1]. Loss = (1 − recovery) ×
+#                          stressed value of all balances attributed to it (incl. in_transit)
+#   unreachable_tiers      access tiers unreachable within the LCR horizon (bank holiday /
+#                          transfer halt): liquidity only, never solvency
+#   withdrawal_multiplier  multiplies LCR alpha (capped at 1)
+#   liquidity_multiplier   synthetic depth multiplier (ADR-0008) for the liquidation cost
+#   spread_multiplier      optional; default 1 / liquidity_multiplier
+#   correlation            "stressed" (rho = 1, default: all crypto shocks hit at once) or
+#                          "independent" (rho = 0: sqrt-sum-of-squares of crypto legs);
+#                          or an explicit `rho` in [0, 1]
+#   include_liquidation_cost  add the cost of flattening the house net position under the
+#                          scenario's depth to the loss (always reported separately)
+version: "1.0"
+base_currency: "TRY"
+stablecoins: ["USDT", "USDC"]
+
+defaults:
+  weight: "1"
+  correlation: "stressed"
+  withdrawal_multiplier: "1"
+  liquidity_multiplier: "1"
+  include_liquidation_cost: false
+
+scenarios:
+  crypto_crash_30:
+    description: "Kripto çöküşü: BTC −%30, altcoinler daha sert; ρ → 1 (hepsi aynı anda)."
+    price_shocks:
+      BTC: "-0.30"
+      ETH: "-0.35"
+      SOL: "-0.45"
+      FTT: "-0.50"
+    default_crypto_shock: "-0.40"
+    withdrawal_multiplier: "2.0"
+    liquidity_multiplier: "0.5"
+    include_liquidation_cost: true
+    tags: ["market"]
+
+  ftx_counterparty_default:
+    description: "offshore_ftx temerrüdü: bakiye (yoldaki transferler dahil) %0 geri kazanım."
+    # Baseline plausibility of a sudden default with no warning sign. FTT drop / freeze /
+    # OVERDUE signals raise it (counterparty_signals).
+    weight: "0.10"
+    counterparty_defaults:
+      offshore_ftx: "0"
+    tags: ["counterparty"]
+
+  usdc_depeg_svb:
+    description: "SVB: USDC 0,87 USDT'ye depeg, hafta sonu banka transferi durması, 3,5× çekim."
+    depegs:
+      USDC: "0.87"
+    unreachable_tiers: ["tr_business_hours"]
+    withdrawal_multiplier: "3.5"
+    liquidity_multiplier: "0.33"
+    tags: ["stablecoin", "bank"]
+
+  luna_style_contagion:
+    description: "LUNA/UST tipi bulaşma: kripto sert düşüş, USDT/TRY −%5 (USDT güven kaybı), 5× çekim."
+    price_shocks:
+      BTC: "-0.25"
+      ETH: "-0.30"
+      SOL: "-0.50"
+      FTT: "-0.40"
+    default_crypto_shock: "-0.50"
+    usdt_try_shock: "-0.05"
+    withdrawal_multiplier: "5.0"
+    liquidity_multiplier: "0.2"
+    include_liquidation_cost: true
+    tags: ["market", "stablecoin"]
+
+  tr_bank_holiday:
+    description: "TR banka tatili / EFT-FAST durması: banka katmanı 24 saat erişilemez (yalnızca LCR)."
+    unreachable_tiers: ["tr_business_hours"]
+    withdrawal_multiplier: "1.5"
+    tags: ["bank"]
+
+  combined_ftx_crisis:
+    description: "Birleşik FTX krizi: FTT −%80, offshore_ftx temerrüdü, 5× çekim, likidite ×0,25."
+    weight: "0.10"
+    price_shocks:
+      FTT: "-0.80"
+    counterparty_defaults:
+      offshore_ftx: "0"
+    withdrawal_multiplier: "5.0"
+    liquidity_multiplier: "0.25"
+    include_liquidation_cost: true
+    tags: ["counterparty", "market"]
+
+# Dynamic counterparty-stress rule (RFC §1 design note; SYSTEM_DESIGN Akış C step 3).
+# Evaluated deterministically on the current snapshot: when a rule fires, the listed
+# scenarios' weight becomes max(weight, rule.weight) and, if given, recovery becomes
+# min(recovery, rule.recovery_rate).
+#   token_drop: native token ASSET/USDT more than `threshold` below reference_price_usdt
+#   frozen:     counterparty frozen (static / scenario) or owner of an OVERDUE transfer
+counterparty_signals:
+  - counterparty: "assets:offshore_ftx"
+    native_token: "FTT"
+    reference_price_usdt: "20"   # seed: 700 TRY / 35 TRY per USDT
+    scenarios: ["ftx_counterparty_default", "combined_ftx_crisis"]
+    rules:
+      - when: "token_drop"
+        threshold: "0.30"
+        weight: "0.50"
+      - when: "token_drop"
+        threshold: "0.60"
+        weight: "0.80"
+      - when: "frozen"
+        weight: "1.00"
+
+# What-if listing (FR-5.5)
+what_if:
+  # A listed asset's shock in a scenario = default_crypto_shock × (vol / reference), floored
+  # at max_shock, unless the listing gives an explicit per-scenario shock.
+  reference_daily_volatility: "0.04"
+  max_shock: "-0.95"
+  # A listing held at a counterparty no scenario defaults gets an extra default scenario.
+  new_counterparty_default_weight: "0.10"
+  new_counterparty_recovery_rate: "0"
