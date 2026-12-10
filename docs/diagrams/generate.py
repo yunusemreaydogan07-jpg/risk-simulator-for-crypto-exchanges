@@ -93,12 +93,76 @@ def _segment_intersects_rect(
     return False
 
 
+def _rects_overlap(
+    r1: tuple[float, float, float, float],
+    r2: tuple[float, float, float, float],
+    margin: float = 0.0,
+) -> bool:
+    """Return True if two axis-aligned rectangles overlap (optionally expanded by margin)."""
+    x1, y1, w1, h1 = r1
+    x2, y2, w2, h2 = r2
+    return (
+        x1 < x2 + w2 + margin
+        and x1 + w1 + margin > x2
+        and y1 < y2 + h2 + margin
+        and y1 + h1 + margin > y2
+    )
+
+
+def _collinear_overlap(
+    s1: tuple[tuple[float, float], tuple[float, float]],
+    s2: tuple[tuple[float, float], tuple[float, float]],
+    eps: float = 1e-6,
+) -> bool:
+    """Return True if two axis-aligned segments share positive collinear overlap."""
+    (x1, y1), (x2, y2) = s1
+    (x3, y3), (x4, y4) = s2
+    v1 = abs(x1 - x2) < eps
+    v2 = abs(x3 - x4) < eps
+    if v1 and v2 and abs(x1 - x3) < eps:
+        lo1, hi1 = min(y1, y2), max(y1, y2)
+        lo2, hi2 = min(y3, y4), max(y3, y4)
+        return min(hi1, hi2) - max(lo1, lo2) > 2.0
+    h1 = abs(y1 - y2) < eps
+    h2 = abs(y3 - y4) < eps
+    if h1 and h2 and abs(y1 - y3) < eps:
+        lo1, hi1 = min(x1, x2), max(x1, x2)
+        lo2, hi2 = min(x3, x4), max(x3, x4)
+        return min(hi1, hi2) - max(lo1, lo2) > 2.0
+    return False
+
+
+def _orthogonal_cross(
+    s1: tuple[tuple[float, float], tuple[float, float]],
+    s2: tuple[tuple[float, float], tuple[float, float]],
+    eps: float = 1e-6,
+) -> bool:
+    """Return True if two orthogonal segments cross strictly inside both interiors."""
+    (x1, y1), (x2, y2) = s1
+    (x3, y3), (x4, y4) = s2
+    v1 = abs(x1 - x2) < eps
+    v2 = abs(x3 - x4) < eps
+    if v1 == v2:
+        return False
+    if v1:
+        vx, vy1, vy2 = x1, min(y1, y2), max(y1, y2)
+        hy, hx1, hx2 = y3, min(x3, x4), max(x3, x4)
+    else:
+        vx, vy1, vy2 = x3, min(y3, y4), max(y3, y4)
+        hy, hx1, hx2 = y1, min(x1, x2), max(x1, x2)
+    return (hx1 + 1.0 < vx < hx2 - 1.0) and (vy1 + 1.0 < hy < vy2 - 1.0)
+
+
 class SVG:
-    def __init__(self, width: int, height: int) -> None:
+    def __init__(self, width: int, height: int, forbid_arrow_crossings: bool = False) -> None:
         self.w = width
         self.h = height
+        self.forbid_arrow_crossings = forbid_arrow_crossings
         self.parts: list[str] = []
         self.node_boxes: list[tuple[str, float, float, float, float]] = []
+        self.label_boxes: list[tuple[str, int, tuple[float, float, float, float]]] = []
+        self.arrow_segments: list[tuple[int, tuple[float, float], tuple[float, float]]] = []
+        self._arrow_counter = 0
 
     def add(self, raw: str) -> None:
         self.parts.append(raw)
@@ -281,13 +345,35 @@ class SVG:
         check_collision: bool = True,
     ) -> None:
         pt_list = list(pts)
+        arrow_id = self._arrow_counter
+        self._arrow_counter += 1
+        new_segs = [(pt_list[idx], pt_list[idx + 1]) for idx in range(len(pt_list) - 1)]
+
         if check_collision:
-            for idx in range(len(pt_list) - 1):
-                p1, p2 = pt_list[idx], pt_list[idx + 1]
+            for p1, p2 in new_segs:
                 for bname, bx, by, bw, bh in self.node_boxes:
                     assert not _segment_intersects_rect(p1, p2, (bx, by, bw, bh)), (
-                        f"Arrow segment {p1}->{p2} passes through node '{bname}' ({bx},{by},{bw},{bh})"
+                        f"Arrow #{arrow_id} segment {p1}->{p2} passes through node '{bname}' ({bx},{by},{bw},{bh})"
                     )
+                for lbl_txt, lbl_arrow_id, lrect in self.label_boxes:
+                    if lbl_arrow_id != arrow_id:
+                        assert not _segment_intersects_rect(p1, p2, lrect), (
+                            f"Arrow #{arrow_id} segment {p1}->{p2} crosses label '{lbl_txt}' of arrow #{lbl_arrow_id}"
+                        )
+                for prev_arrow_id, prev_p1, prev_p2 in self.arrow_segments:
+                    if prev_arrow_id == arrow_id:
+                        continue
+                    assert not _collinear_overlap((p1, p2), (prev_p1, prev_p2)), (
+                        f"Arrow #{arrow_id} segment {p1}->{p2} overlaps collinearly with arrow #{prev_arrow_id} {prev_p1}->{prev_p2}"
+                    )
+                    if self.forbid_arrow_crossings:
+                        assert not _orthogonal_cross((p1, p2), (prev_p1, prev_p2)), (
+                            f"Arrow #{arrow_id} segment {p1}->{p2} crosses arrow #{prev_arrow_id} {prev_p1}->{prev_p2}"
+                        )
+
+        if check_collision:
+            for p1, p2 in new_segs:
+                self.arrow_segments.append((arrow_id, p1, p2))
 
         d = "M" + " L".join(f"{px:.1f},{py:.1f}" for px, py in pt_list)
         dash_attr = " stroke-dasharray='6 5'" if dash else ""
@@ -305,6 +391,22 @@ class SVG:
             lh = 14.0
             th = len(label_lines) * lh + 4
             top_y = ly - th + 4
+            lrect = (lx - tw / 2.0, top_y, tw, th)
+            if check_collision:
+                for bname, bx, by, bw, bh in self.node_boxes:
+                    assert not _rects_overlap(lrect, (bx, by, bw, bh), margin=1.0), (
+                        f"Label '{label}' ({lrect}) overlaps node '{bname}' ({bx},{by},{bw},{bh})"
+                    )
+                for prev_lbl, prev_aid, prev_rect in self.label_boxes:
+                    assert not _rects_overlap(lrect, prev_rect, margin=2.0), (
+                        f"Label '{label}' overlaps label '{prev_lbl}' (arrow #{prev_aid})"
+                    )
+                for seg_aid, sp1, sp2 in self.arrow_segments:
+                    if seg_aid != arrow_id:
+                        assert not _segment_intersects_rect(sp1, sp2, lrect), (
+                            f"Label '{label}' overlaps arrow #{seg_aid} segment {sp1}->{sp2}"
+                        )
+            self.label_boxes.append((label.replace("\n", " "), arrow_id, lrect))
             self.add(
                 f"<rect x='{lx - tw / 2:.1f}' y='{top_y:.1f}' width='{tw:.1f}' height='{th:.1f}' "
                 f"rx='4' fill='#ffffff' fill-opacity='0.96'/>"
@@ -313,23 +415,21 @@ class SVG:
                 self.text(lx, top_y + 13.0 + lidx * lh, ln, size=11.0, bold=False, anchor="middle", color=SLATE)
 
     def save(self, path: str) -> None:
-        head = (
-            f"<svg xmlns='http://www.w3.org/2000/svg' width='{self.w}' height='{self.h}' "
-            f"viewBox='0 0 {self.w} {self.h}'>"
-            f"<defs>"
-            f"<marker id='h' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7.5' "
-            f"markerHeight='7.5' orient='auto'><path d='M0,0 L10,5 L0,10 z' fill='{INK}'/></marker>"
-            f"<marker id='hs' viewBox='0 0 10 10' refX='1' refY='5' markerWidth='7.5' "
-            f"markerHeight='7.5' orient='auto'><path d='M10,0 L0,5 L10,10 z' fill='{INK}'/></marker>"
-            f"</defs>"
-            f"<rect width='100%' height='100%' fill='#ffffff'/>"
-        )
+        header = [
+            f"<svg xmlns='http://www.w3.org/2000/svg' width='{self.w}' height='{self.h}' viewBox='0 0 {self.w} {self.h}'>",
+            "<defs>",
+            f"  <marker id='h' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='7.5' markerHeight='7.5' orient='auto'><path d='M0,0 L10,5 L0,10 z' fill='{INK}'/></marker>",
+            f"  <marker id='hs' viewBox='0 0 10 10' refX='1' refY='5' markerWidth='7.5' markerHeight='7.5' orient='auto'><path d='M10,0 L0,5 L10,10 z' fill='{INK}'/></marker>",
+            "</defs>",
+            "<rect width='100%' height='100%' fill='#ffffff'/>",
+        ]
+        lines = header + [f"  {part}" for part in self.parts] + ["</svg>", ""]
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write(head + "".join(self.parts) + "</svg>")
+            fh.write("\n".join(lines))
 
 
 def build_architecture_svg(out_path: str) -> None:
-    """Build mimari.svg: 12 components, 2-band Redis Streams (8 streams), 27 canonical edges."""
+    """Build mimari.svg: 12 components, 2-band Redis (8 streams + px:last), canonical flows."""
     s = SVG(2140, 1210)
     s.frame(16, 42, 2108, 1152, "1 · Bileşenler ve veri akışı (Hafta 2–7 kanonik sözleşme)")
 
@@ -363,11 +463,11 @@ def build_architecture_svg(out_path: str) -> None:
     s.cloud(48, 168, 250, 86, "**Binance · OKX**\ncanlı fiyat, emir defteri", size=12.0)
     s.rounded(48, 294, 250, 94, "**ingest**\nmedyan fiyat, sapan eleme", size=12.0)
     s.rounded(48, 434, 250, 114, "**simulator**\nnormal gün + kriz senaryoları;\nreplay'de fiyat yayınlar", size=12.0)
-    s.db(48, 610, 250, 132, "data.binance.vision arşivi\n(parquet) + senaryo YAML\n+ config/locations.yaml", "#ffffff", INK, dash=True, size=11.5)
+    s.db(48, 610, 250, 124, "data.binance.vision arşivi\n(parquet) + kriz senaryo YAML", "#ffffff", INK, dash=True, size=11.5)
 
-    # Column 2: Redis Streams 2-Band Container (x=378..718, y=156..1068)
-    s.add(f"<rect x='378' y='156' width='340' height='912' rx='14' fill='#f8fafc' stroke='{BORDER}' stroke-width='1.6'/>")
-    s.text(392, 180, "Redis Streams (8 akış · 2 bant)", size=14.0, bold=True)
+    # Column 2: Redis 2-Band Streams + px:last Cache Container (x=378..718, y=156..1082)
+    s.add(f"<rect x='378' y='156' width='340' height='926' rx='14' fill='#f8fafc' stroke='{BORDER}' stroke-width='1.6'/>")
+    s.text(392, 180, "Redis (8 Stream · 2 bant + px:last)", size=13.5, bold=True)
 
     # Band 1: Input Streams (3)
     s.add(f"<rect x='392' y='194' width='312' height='292' rx='10' fill='{BAND_BG}' stroke='#bae6fd' stroke-width='1.3'/>")
@@ -384,6 +484,7 @@ def build_architecture_svg(out_path: str) -> None:
     s.queue(406, 740, 284, 86, "**metrics**\nepoch / anlık metrikler", size=11.5)
     s.queue(406, 842, 284, 86, "**breaches**\ndurum geçişi + öneri", size=11.5)
     s.queue(406, 944, 284, 86, "**approvals**\nonay / ret kararı", size=11.5)
+    s.text(394, 1070, "px:last (Hash): risk-engine → api", size=11.0, color=SLATE)
 
     # Column 3: Core Processors (x=855..1145, w=290) -> left corridor 718..855 (137px wide!)
     s.rounded(855, 224, 290, 126, "**ledger-writer**\nön doğrulama · bulk / bisect\nidempotent · watermark yazar", size=12.0)
@@ -428,7 +529,7 @@ def build_architecture_svg(out_path: str) -> None:
         size=12.0,
     )
 
-    # ---------------- 27 Canonical Edges ----------------
+    # ---------------- Canonical Edges ----------------
     # 1. Binance·OKX -> ingest
     s.arrow([(173, 254), (173, 294)])
     # 2. arşiv+YAML -> simulator (dashed)
@@ -437,10 +538,10 @@ def build_architecture_svg(out_path: str) -> None:
     s.arrow([(298, 340), (344, 340), (344, 254), (406, 254)])
     # 4. simulator -> prices (dashed)
     s.arrow([(298, 456), (324, 456), (324, 276), (406, 276)], dash=True)
-    # 5. simulator -> transfers
-    s.arrow([(298, 486), (358, 486), (358, 351), (406, 351)])
-    # 6. simulator -> trades
-    s.arrow([(298, 514), (358, 514), (358, 438), (406, 438)])
+    # 5. simulator -> transfers (dedicated x=352 channel)
+    s.arrow([(298, 486), (352, 486), (352, 351), (406, 351)])
+    # 6. simulator -> trades (dedicated x=366 channel)
+    s.arrow([(298, 514), (366, 514), (366, 438), (406, 438)])
 
     # 7. transfers -> ledger-writer
     s.arrow([(690, 351), (776, 351), (776, 266), (855, 266)])
@@ -468,8 +569,8 @@ def build_architecture_svg(out_path: str) -> None:
     s.arrow([(690, 796), (855, 796)])
     # 18. limit-engine -> breaches
     s.arrow([(855, 838), (776, 838), (776, 872), (690, 872)])
-    # 19. limit-engine -> PostgreSQL (ihlal · aksiyon)
-    s.arrow([(1145, 762), (1375, 762), (1375, 494)], label="ihlal · aksiyon", lpos=(1255, 746))
+    # 19. limit-engine <-> PostgreSQL (ihlal · aksiyon + açılışta okur)
+    s.arrow([(1145, 762), (1375, 762), (1375, 494)], both=True, label="ihlal · aksiyon\n(açılışta okur)", lpos=(1255, 742))
 
     # 20. breaches -> agent-runner
     s.arrow([(690, 902), (1325, 902)])
@@ -479,7 +580,7 @@ def build_architecture_svg(out_path: str) -> None:
     s.arrow([(1645, 392), (1775, 392)], both=True, label="okur ·\nonay/not yazar", lpos=(1710, 378))
 
     # 23. api -> approvals
-    s.arrow([(1840, 478), (1840, 520), (1764, 520), (1764, 1148), (548, 1148), (548, 1030)])
+    s.arrow([(1840, 478), (1840, 520), (1764, 520), (1764, 1148), (648, 1148), (648, 1030)])
     # 24. approvals -> limit-engine
     s.arrow([(690, 988), (818, 988), (818, 822), (855, 822)])
 
@@ -499,14 +600,14 @@ def build_architecture_svg(out_path: str) -> None:
     s.arrow([(1935, 478), (1935, 792)], both=True)
 
     # 27. ledger_committed -> simulator (dashed, geri basınç)
-    s.arrow([(406, 580), (336, 580), (336, 534), (298, 534)], dash=True, label="geri basınç", lpos=(336, 610))
+    s.arrow([(406, 580), (338, 580), (338, 534), (298, 534)], dash=True, label="geri\nbasınç", lpos=(338, 602))
 
     s.save(out_path)
 
 
 def build_flows_svg(out_path: str) -> None:
     """Build akislar.svg: Flow A (6 boxes), Flow B (6 boxes), Flow C (7 boxes), 2 summary boxes."""
-    t = SVG(2060, 960)
+    t = SVG(2060, 960, forbid_arrow_crossings=True)
     t.frame(16, 42, 2028, 900, "2 · Örnek akışlar: bir olay sistemde nasıl ilerler")
 
     # Shared horizontal span x=48..2012 (width = 1964)
@@ -535,7 +636,7 @@ def build_flows_svg(out_path: str) -> None:
     flow_b = [
         "**1 · simulator**\nwithdrawal olayı w-1842 → transfers",
         "**2 · ledger-writer**\nön doğrulama + ON CONFLICT DO NOTHING; payload_hash farklıysa dlq",
-        "**3 · yevmiye**\nhot_wallet −0,5 BTC · customer_pool +0,5 BTC; COMMIT'te trigger Σ = 0 + watermark yazar",
+        "**3 · yevmiye**\nhot_wallet −0,5 BTC · customer_pool +0,5 BTC; aynı tx'te watermark yazılır, COMMIT'te trigger Σ = 0 doğrular",
         "**4 · risk-engine**\nledger_committed{watermark, deltas} alır; RAM bakiyeyi artımlı günceller",
         "**5 · LCR düşer**\npay ΔW, payda α·ΔW azalır (LCR < 1/α). Örnek (H=378 mn, α=%10): 1,850 → 1,843",
         "**6 · limit-engine → dashboard**\neşik aşılmadıysa breaches üretilmez; api SSE ile rakamlar güncellenir",
@@ -556,7 +657,7 @@ def build_flows_svg(out_path: str) -> None:
         "**3 · dondurma şoku**\ntransfer_settled gelmez; watermark > expected_by → OVERDUE (yevmiye yok); kalan FTX bakiyesi de düşer ve temerrüt stresi devreye girer",
         "**4 · limit-engine**\nLCR < 1,0 (kırmızı eşik) & stres kaybı/özsermaye aşılır → KIRMIZI ihlal + RED_PENDING_APPROVAL",
         "**5 · agent-runner**\nsalt-okunur araçlarla (exposure/breach/fiyat/haber) sayı doğrulamalı Neden → Etki → Öneri notu",
-        "**6 · dashboard**\nyeni transferleri durdur önerisi RED_PENDING_APPROVAL; risk sorumlusu onay/ret + gerekçe girer",
+        "**6 · dashboard**\nihlali, AI notunu ve aksiyon önerisini gösterir; risk sorumlusu gerekçe yazarak onaylar veya reddeder",
         "**7 · api → limit-engine**\naction_requests PG'ye yazılır → approvals akışı → MITIGATED (replay'de senaryodan scriptlenir)",
     ]
     yc = 518
@@ -575,7 +676,7 @@ def build_flows_svg(out_path: str) -> None:
         y_bot,
         880,
         h_bot,
-        "**Tekrar Teslim / Hata Yalıtımı**\n"
+        "**Tekrar Teslim ve Hata Yalıtımı (ledger-writer · Akış B 2. adım)**\n"
         "aynı payload_hash → created=False (ack) · farklı hash → dlq(conflict)\n"
         "beklenmedik COMMIT hatası → bisect → dlq(poison)",
         fill="#f8fafc",
@@ -598,9 +699,6 @@ def build_flows_svg(out_path: str) -> None:
         size=12.5,
         pad_x=16.0,
     )
-
-    # Connect Flow B box 2 down through gap between Flow C box 3 & 4 (x=885), well clear of Flow C title
-    t.arrow([(525, yb + h6), (525, yb + h6 + 22), (885, yb + h6 + 22), (885, y_bot)])
 
     t.save(out_path)
 

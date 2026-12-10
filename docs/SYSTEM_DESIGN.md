@@ -3,7 +3,7 @@
 | Alan | Değer |
 |---|---|
 | **Durum** | Bölüm 1 kabul edildi · Bölüm 2 (Mimari ve Veri Akışı) uzlaşıyla revize edildi — Hafta 2 uygulamasına hazır |
-| **İlişkili** | [RFC-0001](RFC.md) (neden), [PLAN.md](../PLAN.md) (ne zaman), [ADR İndeksi](decisions/README.md), [Tasarım soruları (kapatıldı)](acik-tasarim-sorulari.md) |
+| **İlişkili** | [RFC-0001](RFC.md) (neden), [PLAN.md](../PLAN.md) (ne zaman), [ADR İndeksi](decisions/README.md), [Tasarım soruları (kapatıldı)](tasarim-sorulari.md) |
 
 > RFC sistemin **neden** böyle tasarlandığını anlatır; bu doküman **nasıl çalıştığını** anlatır: hangi süreç neyi okuyup neyi yazar, veri nasıl akar, zaman nasıl işler, bir şey bozulursa ne olur.
 
@@ -99,7 +99,7 @@ Etiketler: `[Hn]` = PLAN'daki hafta. `(yeni)` = PLAN/RFC'de olmayan, tasarım s�
   | Replay'de (1 gün = 1 dk, 1.440× hız) | ~170 olay/sn | **~830 olay/sn** |
   | Fiyat olayları, replay'de (7 varlık, dakikalık mum) | ~170 olay/sn | ~170 olay/sn |
 
-  Sonuç: Canlı modda yük önemsiz; darboğaz **kriz replay'inde defter yazma hızıdır** (~1.000 olay/sn). Her olayı ayrı commit etmek sınırda kalır; gruplu commit gibi bir çözüm gerekir (karar: [§2.5](#25-zaman-modeli-replay-determinizmi-ve-gruplu-commit); bkz. [tasarım soruları, madde 8](acik-tasarim-sorulari.md)). İleride hacim 5–10 katına çıkarsa aynı soru büyüyerek geri gelir, bu yüzden yazma yolu baştan buna göre tasarlanır.
+  Sonuç: Canlı modda yük önemsiz; darboğaz **kriz replay'inde defter yazma hızıdır** (~1.000 olay/sn). Her olayı ayrı commit etmek sınırda kalır; gruplu commit gibi bir çözüm gerekir (karar: [§2.5](#25-zaman-modeli-replay-determinizmi-ve-gruplu-commit); bkz. [tasarım soruları, madde 8](tasarim-sorulari.md)). İleride hacim 5–10 katına çıkarsa aynı soru büyüyerek geri gelir, bu yüzden yazma yolu baştan buna göre tasarlanır.
 - **İlk sürüm tek makinede çalışır, ama tek makineye kilitlenmez:** Bileşenler baştan ayrı süreçler olarak tasarlanır ve aralarında yalnızca olay akışı ve veritabanı üzerinden konuşur. İleride yatay ölçeklemeyi (ör. birden fazla consumer, ayrı risk worker'ları) engelleyecek bir karar alınmaz.
 - **Hedef rakamlar ilk sürüm içindir:** NFR-4, 6, 10, 11 ve yukarıdaki hacim rakamları kabul edildi; ölçüm sonuçlarına göre ilgili ADR'lerde güncellenebilir.
 
@@ -114,7 +114,7 @@ Proje 8 haftalık planın ötesinde geliştirilecek. Aşağıdakiler bilinçli o
 
 ## 2. Mimari ve Veri Akışı
 
-> **Durum: Çekirdek mimari kesinleşti.** Bu bölüm, gereksinimlerden yola çıkılarak tartışılan ve uzlaşıyla kabul edilen mimaridir; `acik-tasarim-sorulari.md`'deki 1–9 numaralı soruların tamamı burada karara bağlanmıştır (§2.8). Kesinleşen şey **yapıdır**: süreçler, akışlar, sahiplik, zaman modeli ve muhasebe sözleşmesi. Sayısal parametreler (eşikler, `α`, SLA süreleri, batch boyutu, `max_tranche`) Hafta 2–8 boyunca ilgili ADR'lerde ölçüme göre kalibre edilir; kalibrasyon bu yapıyı değiştirmez.
+> **Durum: Çekirdek mimari kesinleşti.** Bu bölüm, gereksinimlerden yola çıkılarak tartışılan ve uzlaşıyla kabul edilen mimaridir; [tasarim-sorulari.md](tasarim-sorulari.md) içindeki 1–9 numaralı soruların tamamı burada karara bağlanmıştır (§2.8). Kesinleşen şey **yapıdır**: süreçler, akışlar, sahiplik, zaman modeli ve muhasebe sözleşmesi. Sayısal parametreler (eşikler, `α`, SLA süreleri, batch boyutu, `max_tranche`) Hafta 2–8 boyunca ilgili ADR'lerde ölçüme göre kalibre edilir; kalibrasyon bu yapıyı değiştirmez.
 
 Olay güdümlü tek kod tabanı, ayrı süreçler. PostgreSQL defteri **tek doğruluk kaynağıdır**; Redis Streams olayları taşır ve kaybolursa Postgres'ten yeniden kurulur. Darboğaz kriz replay'inde defter yazımıdır (~1.000 olay/sn); çözüm ön doğrulamalı gruplu commit (§2.5). Replay determinizmi akış içi `epoch_end` bariyerleri ve `ledger_committed` watermark'ı ile sağlanır. AI agent yalnızca okur ve önerir; para hareketi niteliğindeki her aksiyon insan onayından geçer.
 
@@ -123,12 +123,12 @@ Olay güdümlü tek kod tabanı, ayrı süreçler. PostgreSQL defteri **tek doğ
 ![Mimari: bileşenler ve veri akışı](diagrams/mimari.svg)
 
 <details>
-<summary>Aynı diyagramın Mermaid sürümü (kanonik liste: 12 düğüm, 8 akış, 27 kenar; kesikli oklar yalnızca replay)</summary>
+<summary>Aynı diyagramın Mermaid sürümü (12 bileşen, 8 Redis akışı; kesikli oklar yalnızca replay — SVG'de tek veri yolu olan SSE bağlantısı Mermaid'de 4 ayrı ok olarak açılır)</summary>
 
 ```mermaid
 flowchart LR
     EX["Binance · OKX<br/>canlı fiyat, emir defteri"]
-    AR[("data.binance.vision<br/>+ senaryo YAML")]
+    AR[("data.binance.vision<br/>+ kriz senaryo YAML")]
     ING["ingest<br/>fiyat çeker, medyan alır,<br/>sapan kaynağı eler"]
     SIM["simulator<br/>normal gün + kriz senaryoları;<br/>replay'de fiyatı da yayınlar"]
 
@@ -173,7 +173,7 @@ flowchart LR
     RE -- "snapshot'lar" --> PG
     M --> LE
     LE --> B
-    LE -- "ihlal · aksiyon" --> PG
+    LE <-- "ihlal · aksiyon (açılışta okur)" --> PG
     B --> AGR
     AGR -- "salt-okunur araçlar · not kaydı" --> API
     API <-- "okur · onay/not yazar" --> PG
@@ -191,7 +191,7 @@ flowchart LR
 
 </details>
 
-**Lejant:** sarı = tek doğruluk kaynağı · kesikli çerçeve = dış kaynak/dosya · mavi = Redis akışı · kesikli ok = yalnızca replay modunda kullanılan yol. Canlı modda `ingest`, Redis kaybından kurtarma için son fiyatları PG `price_ticks` tablosuna da yazar (§2.2, §2.6); ana veri akışını sade tutmak için bu yardımcı yazma diyagramda ayrı bir ok olarak çizilmez ve 27 kanonik kenara dahil değildir.
+**Lejant:** sarı = tek doğruluk kaynağı · kesikli çerçeve = dış kaynak/dosya · mavi = Redis akışı · kesikli ok = yalnızca replay modunda kullanılan yol. Ana olay akışını sade tutmak için akış dışı iki yardımcı yol diyagramda ayrı ok olarak çizilmez: canlıda `ingest`'in kurtarma amaçlı PG `price_ticks` yazması (§2.2, §2.6) ve `risk-engine`'in son fiyatları Redis `px:last` hash önbelleğine yazıp `api`'nin oradan okuması (§2.2, §2.6).
 
 **Defter değişikliği bildirimi:** Taslaktaki "`ledger-writer`, `risk-engine`'e defter değişikliğini nasıl haber verir?" sorusu `ledger_committed` akışıyla çözüldü. `ledger-writer` her batch'in `COMMIT`'inden sonra bu akışa batch'in watermark'ını ve bakiye deltalarını yazar; `risk-engine` bakiyeleri bellekte artımlı günceller ve Postgres'i yalnızca açılışta, kurtarmada ve periyodik mutabakatta okur (§2.5).
 
@@ -560,7 +560,7 @@ Mevcut `LedgerRepository.record_entry` her kayıt için yeni bağlantı açar; ~
 
 ### 2.8 Karara bağlanan tasarım soruları
 
-Ayrıntılı liste: [acik-tasarim-sorulari.md](acik-tasarim-sorulari.md). Numaralar o dosyayla aynıdır.
+Ayrıntılı liste: [tasarim-sorulari.md](tasarim-sorulari.md). Numaralar o dosyayla aynıdır.
 
 | # | Soru | Karar |
 |---|---|---|

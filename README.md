@@ -41,4 +41,5 @@ uv venv .venv && uv pip install --python .venv/bin/python -e ".[dev]"
 | [PLAN.md](PLAN.md) | 8 haftalık uygulama yol haritası, teknik yığın, klasör yapısı ve başarı ölçütleri |
 | [docs/RFC.md](docs/RFC.md) | RFC-0001 mimari tasarım dokümanı, Hafta 1 çekirdek kararları ve reddedilen alternatifler |
 | [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md) | Sistem mimarisi, Redis Streams sözleşmeleri, veri akışları, watermark determinizmi ve Hafta 2–7 şema genişlemesi |
-| [docs/decisions/README.md](docs/decisions/README.md) | Mimari Karar Kayıtları (ADR) indeksi (`ADR-0001`–`ADR-0008`) |
+| [docs/tasarim-sorulari.md](docs/tasarim-sorulari.md) | Hafta 2 öncesi mimari ve veri akışı kararlarının dizini (1–9 tamamı kapatıldı) |
+| [docs/decisions/README.md](docs/decisions/README.md) | Mimari Karar Kayıtları (ADR) indeksi (`ADR-0003` kabul edildi; `0001–0008` yol haritası) |
