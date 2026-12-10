@@ -1,0 +1,53 @@
+version: "1.0"
+base_currency: "TRY"
+quote_currency: "USDT"
+
+assets:
+  - "BTC"
+  - "ETH"
+  - "USDT"
+  - "USDC"
+  - "SOL"
+  - "FTT"
+  - "TRY"
+
+usdt_pairs:
+  - asset: "BTC"
+    quote: "USDT"
+    binance_symbol: "BTCUSDT"
+    okx_inst_id: "BTC-USDT"
+  - asset: "ETH"
+    quote: "USDT"
+    binance_symbol: "ETHUSDT"
+    okx_inst_id: "ETH-USDT"
+  - asset: "SOL"
+    quote: "USDT"
+    binance_symbol: "SOLUSDT"
+    okx_inst_id: "SOL-USDT"
+  - asset: "USDC"
+    quote: "USDT"
+    binance_symbol: "USDCUSDT"
+    okx_inst_id: "USDC-USDT"
+  - asset: "FTT"
+    quote: "USDT"
+    binance_symbol: "FTTUSDT"
+    okx_inst_id: "FTT-USDT"
+    optional_live: true
+
+fx_pair:
+  asset: "USDT"
+  quote: "TRY"
+  binance_symbol: "USDTTRY"
+  okx_inst_id: null
+
+outlier_deviation_pct: "0.02"
+two_source_max_spread_pct: "0.01"
+
+staleness_seconds:
+  default: 60
+  "USDT/TRY": 120
+  FTT: 300
+
+poll_interval_seconds: 1.0
+heartbeat_interval_ms: 500
+depth_levels: 20

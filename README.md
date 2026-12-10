@@ -7,7 +7,8 @@ Hayali kripto borsası **DemoBorsa**'nın bireysel müşteri fraud'unu değil, k
 ## Mevcut Durum
 
 - **Hafta 1 tamamlandı:** RFC v0 ([docs/RFC.md](docs/RFC.md)), [ADR-0003](docs/decisions/0003-ledger-tutarlilik-ve-degerleme.md), başlangıç bilançosu ([seed.yaml](seed.yaml)), PostgreSQL çift taraflı muhasebe defteri (`ledger/`) ve 14 entegrasyon testi (`tests/test_ledger.py`) hazır.
-- **Hafta 2–8 devam ediyor:** Redis Streams olay akışı ve canlı fiyat/değerleme servisi (Hafta 2), normal gün ve kriz simülatörü (Hafta 3), piyasa/likidite/karşı taraf/stres risk modülleri ve limit motoru (Hafta 4–6), salt-okunur AI risk agent'ı (Hafta 7) ve canlı `Next.js` risk terminali (Hafta 8) yol haritasına göre geliştiriliyor.
+- **Hafta 2 tamamlandı:** Ortak olay zarfı & Redis Streams katmanı (`events/`), Week 2 şema migrasyonu (`migrations/0002_week2_streaming.sql`), `ADR-0001` ([docs/decisions/0001-fiyat-kaynagi-ve-manipulasyon-korumasi.md](docs/decisions/0001-fiyat-kaynagi-ve-manipulasyon-korumasi.md)), bisect tabanlı gruplu `ledger-writer` (`ledger/mapper.py`, `ledger/writer.py`), çoklu borsa medyan/sapma korumalı `ingest/` servisi, `Varlık → USDT → TRY` Mark-to-Market değerleme katmanı (`valuation/`) ve toplam 67 entegrasyon testi (`tests/test_ledger.py`, `tests/test_ledger_writer.py`, `tests/test_ingest_mtm.py`, `tests/test_week2_e2e.py`) hazır.
+- **Hafta 3–8 devam ediyor:** normal gün ve kriz simülatörü (Hafta 3), piyasa/likidite/karşı taraf/stres risk modülleri ve limit motoru (Hafta 4–6), salt-okunur AI risk agent'ı (Hafta 7) ve canlı `Next.js` risk terminali (Hafta 8) yol haritasına göre geliştiriliyor.
 
 ---
 

@@ -8,9 +8,11 @@ version = "0.1.0"
 description = "DemoBorsa real-time financial risk platform and double-entry exposure ledger"
 requires-python = ">=3.12"
 dependencies = [
-    "psycopg[binary]>=3.2",
+    "psycopg[binary,pool]>=3.2",
     "pyyaml>=6.0",
     "pydantic>=2.7",
+    "redis>=5.0",
+    "httpx>=0.27",
 ]
 
 [project.optional-dependencies]
@@ -19,7 +21,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["ledger*"]
+include = ["ledger*", "events*", "ingest*", "valuation*"]
 
 [tool.setuptools.package-data]
 ledger = ["schema.sql"]

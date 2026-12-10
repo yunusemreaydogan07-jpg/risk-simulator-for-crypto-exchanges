@@ -4,7 +4,7 @@ Bu dizin, DemoBorsa Gerçek Zamanlı Finansal Risk Platformu'nun temel mimari ve
 
 | ADR | Başlık | Hedef Hafta | Durum |
 |---|---|---|---|
-| `ADR-0001` | Çoklu Borsa Medyan Fiyat ve Manipülasyon Koruması | Hafta 2 | Planlandı |
+| `ADR-0001` | [Çoklu Borsa Medyan Fiyat ve Manipülasyon Koruması](0001-fiyat-kaynagi-ve-manipulasyon-korumasi.md) | Hafta 2 | Kabul Edildi |
 | `ADR-0002` | Gerçek Zamanlı (Streaming) ve Periyodik Metriklerin Ayrımı | Hafta 4 | Planlandı |
 | `ADR-0003` | [Ledger Tutarlılığı ve Çoklu Varlık Değerlemesi](0003-ledger-tutarlilik-ve-degerleme.md) | Hafta 1 | Kabul Edildi |
 | `ADR-0004` | Limit Aşımında Otomatik Aksiyon ve İnsan Onayı Sınırı | Hafta 5 | Planlandı |

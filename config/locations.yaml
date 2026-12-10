@@ -1,0 +1,92 @@
+version: "1.0"
+
+in_transit_accounts:
+  - code: "assets:in_transit:self"
+    name: "Yoldaki İç Transfer (Self)"
+    account_type: "asset"
+    category: "in_transit"
+    access_tier: "in_transit"
+    is_counterparty: false
+    counterparty_ref: null
+    description: "Kendi cüzdanlar arası yoldaki iç transferler (risk sahibi yok)"
+  - code: "assets:in_transit:offshore_ftx"
+    name: "Yoldaki Transfer (FTX Benzeri)"
+    account_type: "asset"
+    category: "in_transit"
+    access_tier: "in_transit"
+    is_counterparty: true
+    counterparty_ref: "assets:offshore_ftx"
+    description: "offshore_ftx riskine atfedilen yoldaki varlıklar"
+  - code: "assets:in_transit:tr_bank_a"
+    name: "Yoldaki Transfer (Türk Bankası A)"
+    account_type: "asset"
+    category: "in_transit"
+    access_tier: "in_transit"
+    is_counterparty: true
+    counterparty_ref: "assets:tr_bank_a"
+    description: "tr_bank_a riskine atfedilen yoldaki TL transferleri"
+  - code: "assets:in_transit:tr_bank_b"
+    name: "Yoldaki Transfer (Türk Bankası B)"
+    account_type: "asset"
+    category: "in_transit"
+    access_tier: "in_transit"
+    is_counterparty: true
+    counterparty_ref: "assets:tr_bank_b"
+    description: "tr_bank_b riskine atfedilen yoldaki TL transferleri"
+  - code: "assets:in_transit:custody_1"
+    name: "Yoldaki Transfer (Saklama Kuruluşu)"
+    account_type: "asset"
+    category: "in_transit"
+    access_tier: "in_transit"
+    is_counterparty: true
+    counterparty_ref: "assets:custody_1"
+    description: "custody_1 riskine atfedilen yoldaki varlıklar"
+  - code: "assets:in_transit:mm_1"
+    name: "Yoldaki Transfer (Market Maker 1)"
+    account_type: "asset"
+    category: "in_transit"
+    access_tier: "in_transit"
+    is_counterparty: true
+    counterparty_ref: "assets:mm_1"
+    description: "mm_1 riskine atfedilen yoldaki varlıklar"
+  - code: "assets:in_transit:mm_2"
+    name: "Yoldaki Transfer (Market Maker 2)"
+    account_type: "asset"
+    category: "in_transit"
+    access_tier: "in_transit"
+    is_counterparty: true
+    counterparty_ref: "assets:mm_2"
+    description: "mm_2 riskine atfedilen yoldaki varlıklar"
+
+default_sla_minutes: 60
+
+route_slas_minutes:
+  "assets:cold_wallet": 360
+  "assets:hot_wallet": 15
+  "assets:offshore_ftx": 30
+  "assets:mm_1": 60
+  "assets:mm_2": 60
+  "assets:custody_1": 1440
+  "assets:tr_bank_a": 30
+  "assets:tr_bank_b": 30
+
+bank_accounts:
+  - "assets:tr_bank_a"
+  - "assets:tr_bank_b"
+
+tr_business_hours:
+  timezone: "Europe/Istanbul"
+  open_hour: 9
+  open_minute: 0
+  close_hour: 17
+  close_minute: 0
+  next_business_day_settle_hour: 9
+  next_business_day_settle_minute: 30
+  holidays: []
+
+max_tranche_try:
+  "assets:cold_wallet->assets:hot_wallet": "50000000"
+  "assets:offshore_ftx->assets:hot_wallet": "35000000"
+  "assets:custody_1->assets:hot_wallet": "40000000"
+  "assets:tr_bank_a->assets:tr_bank_b": "25000000"
+  "default": "30000000"

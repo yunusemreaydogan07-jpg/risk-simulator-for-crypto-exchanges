@@ -74,11 +74,11 @@ risk-platform/
 - **Çıktı:** Postgres'te çalışan ledger + 10 test
 
 ### Hafta 2 — Olay akışı ve fiyat servisi
-- [ ] Redis Streams kurulumu: `prices`, `transfers`, `trades` akışları
-- [ ] Binance'ten anlık fiyat ve emir defteri çekici
-- [ ] **Fiyat kaynağı kararı:** birden fazla borsanın medyanı + sapma kontrolü → ADR yaz
-- [ ] Ledger'ı akıştan güncelleyen consumer
-- [ ] **Değerleme (mark-to-market) katmanı:** muhasebe kayıtlarını bozmadan, anlık varlık fiyatları ve `USDT/TRY` kuru üzerinden bakiyelerin TL karşılığını hesaplayan katman
+- [x] Redis Streams kurulumu: `prices`, `transfers`, `trades` akışları
+- [x] Binance'ten anlık fiyat ve emir defteri çekici
+- [x] **Fiyat kaynağı kararı:** birden fazla borsanın medyanı + sapma kontrolü → ADR yaz
+- [x] Ledger'ı akıştan güncelleyen consumer
+- [x] **Değerleme (mark-to-market) katmanı:** muhasebe kayıtlarını bozmadan, anlık varlık fiyatları ve `USDT/TRY` kuru üzerinden bakiyelerin TL karşılığını hesaplayan katman
 - **Çıktı:** fiyat değiştikçe değerleme katmanındaki TL karşılıkları anlık güncelleniyor (ledger'daki orijinal varlık kayıtları değişmez kalıyor)
 
 ### Hafta 3 — Simülatör
