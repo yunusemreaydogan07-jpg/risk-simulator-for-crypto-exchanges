@@ -13,6 +13,8 @@ dependencies = [
     "pydantic>=2.7",
     "redis>=5.0",
     "httpx>=0.27",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
 ]
 
 [project.optional-dependencies]
@@ -21,7 +23,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["ledger*", "events*", "ingest*", "valuation*", "simulator*", "risk*"]
+include = ["ledger*", "events*", "ingest*", "valuation*", "simulator*", "risk*", "api*"]
 
 [tool.setuptools.package-data]
 ledger = ["schema.sql"]
