@@ -312,6 +312,10 @@ class RiskEngine:
             pricing_config_path=pricing_config_path,
             consumer_name=consumer_name,
         )
+        # Providers run inside the valuation loop, at the moment epoch E is ready and
+        # before any later ledger batch is applied (batch-size independent, NFR-3).
+        self.valuation.epoch_callback = self._on_epoch
+        self._epoch_results: list[EpochResult] = []
         if store is None and dsn is None:
             raise ValueError("RiskEngine needs a DSN or a MetricStore (PG is written first)")
         self.store = store or MetricStore(dsn)  # type: ignore[arg-type]
@@ -511,18 +515,35 @@ class RiskEngine:
         ordered = sorted(snapshots, key=lambda s: s.as_of)
         return [self.process_snapshot(s) for s in ordered]
 
+    def _on_epoch(self, snapshot: ValuationSnapshot) -> None:
+        """`ValuationService.epoch_callback`: runs while the MTM state is exactly at `E`."""
+        self._epoch_results.append(self.process_snapshot(snapshot))
+
+    def _drain_results(self) -> list[EpochResult]:
+        results, self._epoch_results = self._epoch_results, []
+        return results
+
     def process_once(self, *, count: int = 500, block_ms: int = 0) -> list[EpochResult]:
-        """Read `prices`/`ledger_committed`, evaluate ready epochs, persist and publish."""
+        """Read `prices`/`ledger_committed`; every ready epoch is persisted and published
+        (via the epoch callback) before the next ledger batch is applied."""
         if not self._initialized:
             self.initialize()
-        return self.process_snapshots(
+        self._epoch_results = []
+        try:
             self.valuation.process_once(count=count, block_ms=block_ms)
-        )
+        finally:
+            results = self._drain_results()
+        return results
 
     def recover_pending(self, count: int = 500) -> list[EpochResult]:
         if not self._initialized:
             self.initialize()
-        return self.process_snapshots(self.valuation.recover_pending(count=count))
+        self._epoch_results = []
+        try:
+            self.valuation.recover_pending(count=count)
+        finally:
+            results = self._drain_results()
+        return results
 
 
 # ---------------------------------------------------------------------------

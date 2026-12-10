@@ -584,23 +584,31 @@ class MarkToMarketEngine:
             and self.ledger_watermark >= target
         )
 
+    def ready_epochs(self) -> list[datetime]:
+        """Pending epochs currently satisfying dual-clock gating, ascending."""
+        return sorted(ep for ep in self._pending_epochs if self.can_compute_epoch(ep))
+
+    def mark_epoch_evaluated(self, epoch: datetime) -> None:
+        """Record that `epoch` has been fully processed (removes it from pending)."""
+        target = parse_aware_utc(epoch, "epoch")
+        self._pending_epochs.discard(target)
+        self._evaluated_epochs.add(target)
+        if self.last_evaluated_epoch is None or target > self.last_evaluated_epoch:
+            self.last_evaluated_epoch = target
+
     def compute_if_ready(self, epoch: datetime) -> ValuationSnapshot | None:
         """Compute ValuationSnapshot for `epoch` only when dual-clock gating is satisfied."""
         target = parse_aware_utc(epoch, "epoch")
         if not self.can_compute_epoch(target):
             return None
         snapshot = self.compute_valuation(target)
-        self._pending_epochs.discard(target)
-        self._evaluated_epochs.add(target)
-        if self.last_evaluated_epoch is None or target > self.last_evaluated_epoch:
-            self.last_evaluated_epoch = target
+        self.mark_epoch_evaluated(target)
         return snapshot
 
     def evaluate_ready_epochs(self) -> list[ValuationSnapshot]:
         """Evaluate all pending epochs meeting `price_barrier >= E` and `ledger_watermark >= E`."""
-        ready = sorted(ep for ep in self._pending_epochs if self.can_compute_epoch(ep))
         snapshots: list[ValuationSnapshot] = []
-        for ep in ready:
+        for ep in self.ready_epochs():
             snap = self.compute_if_ready(ep)
             if snap is not None:
                 snapshots.append(snap)

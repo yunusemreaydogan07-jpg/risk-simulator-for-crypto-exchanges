@@ -7,7 +7,8 @@ import json
 import logging
 import os
 import time
-from collections.abc import Sequence
+from collections import deque
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -34,9 +35,25 @@ DEFAULT_DSN = os.getenv(
 )
 DEFAULT_REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
+EpochCallback = Callable[[ValuationSnapshot], None]
+
 
 class ValuationService:
-    """Consumes `prices` and `ledger_committed` under `cg:risk` and maintains MTM + `px:last`."""
+    """Consumes `prices` and `ledger_committed` under `cg:risk` and maintains MTM + `px:last`.
+
+    Batch-size independence (NFR-3): every epoch `E` is valued with exactly the ledger
+    state of the first `ledger_committed` batch whose watermark reaches `E`, no matter how
+    many messages one XREADGROUP returns. `ledger_committed` entries are queued and a
+    batch is applied only after (a) the price barrier has reached the current ledger
+    watermark, so every epoch `<= watermark` is known, and (b) all epochs that are ready
+    under the current state have been fully processed, including `epoch_callback`
+    (the risk-engine's metric providers). Prices need no such ordering: valuation of `E`
+    only uses ticks with `event_time <= E`.
+
+    Entries are XACKed only after the whole call succeeded (epoch callbacks included);
+    a failing callback leaves the epoch pending and its entries unacknowledged, so it is
+    retried on the next call (processing is idempotent).
+    """
 
     def __init__(
         self,
@@ -46,6 +63,7 @@ class ValuationService:
         engine: MarkToMarketEngine | None = None,
         pricing_config_path: Path | str = DEFAULT_PRICING_CONFIG_PATH,
         consumer_name: str = "valuation-1",
+        epoch_callback: EpochCallback | None = None,
     ) -> None:
         self.stream_client = stream_client
         self.dsn = dsn
@@ -57,6 +75,9 @@ class ValuationService:
         self.latest_snapshot: ValuationSnapshot | None = None
         self._px_last_order: dict[str, tuple[datetime, int]] = {}
         self._initialized = False
+        self.epoch_callback = epoch_callback
+        self._deferred_ledger: deque[tuple[str, EventEnvelope]] = deque()
+        self._unacked: dict[str, list[str]] = {}
 
     def initialize(self, *, load_prices_from_pg: bool = False) -> None:
         """Ensure `cg:risk` consumer groups exist and load initial ledger state from PG."""
@@ -120,53 +141,91 @@ class ValuationService:
                 json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
             )
 
-    def _handle_entry(self, stream_name: str, msg_id: str, envelope: EventEnvelope) -> None:
-        if stream_name == STREAM_PRICES:
-            point = self.engine.ingest_price_event(envelope)
-            if point is not None:
-                self._write_px_last(point)
-        elif stream_name == STREAM_LEDGER_COMMITTED:
-            self.engine.apply_ledger_committed(envelope.payload, dsn=self.dsn)
-        else:
-            logger.debug("Ignoring unknown stream %s message %s", stream_name, msg_id)
+    def _handle_price_entry(self, envelope: EventEnvelope) -> None:
+        point = self.engine.ingest_price_event(envelope)
+        if point is not None:
+            self._write_px_last(point)
+
+    def _route_to_dlq(
+        self, stream_name: str, msg_id: str, envelope: EventEnvelope, exc: Exception
+    ) -> None:
+        logger.error(
+            "Invalid message on stream %s id=%s: %s; routing to DLQ",
+            stream_name,
+            msg_id,
+            exc,
+        )
+        self.stream_client.publish_dlq(
+            "validation",
+            envelope,
+            str(exc),
+            source_stream=stream_name,
+            source_message_id=msg_id,
+        )
+
+    def _mark_for_ack(self, stream_name: str, msg_id: str) -> None:
+        self._unacked.setdefault(stream_name, []).append(msg_id)
+
+    def _flush_acks(self) -> None:
+        for stream_name, msg_ids in self._unacked.items():
+            if msg_ids:
+                self.stream_client.ack(stream_name, CG_RISK, *dict.fromkeys(msg_ids))
+        self._unacked = {}
+
+    def _emit_ready_epochs(self, out: list[ValuationSnapshot]) -> None:
+        """Value and fully process every epoch ready under the *current* ledger state."""
+        for epoch in self.engine.ready_epochs():
+            snapshot = self.engine.compute_valuation(epoch)
+            if self.epoch_callback is not None:
+                self.epoch_callback(snapshot)
+            self.engine.mark_epoch_evaluated(epoch)
+            self.snapshots.append(snapshot)
+            self.latest_snapshot = snapshot
+            out.append(snapshot)
+
+    def _ledger_batch_applicable(self) -> bool:
+        """A queued batch may advance the ledger once all epochs <= current watermark are known."""
+        wm = self.engine.ledger_watermark
+        if wm is None:
+            return True
+        barrier = self.engine.price_barrier
+        return barrier is not None and barrier >= wm
+
+    def _drain_ledger(self, out: list[ValuationSnapshot]) -> None:
+        while self._deferred_ledger and self._ledger_batch_applicable():
+            self._emit_ready_epochs(out)
+            msg_id, envelope = self._deferred_ledger[0]
+            try:
+                self.engine.apply_ledger_committed(envelope.payload, dsn=self.dsn)
+            except (ValueError, KeyError) as exc:
+                self._route_to_dlq(STREAM_LEDGER_COMMITTED, msg_id, envelope, exc)
+            self._deferred_ledger.popleft()
+            self._mark_for_ack(STREAM_LEDGER_COMMITTED, msg_id)
 
     def _process_entries(
         self,
         entries: Sequence[tuple[str, str, EventEnvelope]],
     ) -> list[ValuationSnapshot]:
-        ack_by_stream: dict[str, list[str]] = {
-            STREAM_PRICES: [],
-            STREAM_LEDGER_COMMITTED: [],
-        }
-
+        queued = {mid for mid, _env in self._deferred_ledger}
         for stream_name, msg_id, envelope in entries:
+            if stream_name == STREAM_LEDGER_COMMITTED:
+                if msg_id not in queued:
+                    self._deferred_ledger.append((msg_id, envelope))
+                    queued.add(msg_id)
+                continue
             try:
-                self._handle_entry(stream_name, msg_id, envelope)
-                ack_by_stream.setdefault(stream_name, []).append(msg_id)
+                if stream_name == STREAM_PRICES:
+                    self._handle_price_entry(envelope)
+                else:
+                    logger.debug("Ignoring unknown stream %s message %s", stream_name, msg_id)
             except (ValueError, KeyError) as exc:
-                logger.error(
-                    "Invalid message on stream %s id=%s: %s; routing to DLQ",
-                    stream_name,
-                    msg_id,
-                    exc,
-                )
-                self.stream_client.publish_dlq(
-                    "validation",
-                    envelope,
-                    str(exc),
-                    source_stream=stream_name,
-                    source_message_id=msg_id,
-                )
-                ack_by_stream.setdefault(stream_name, []).append(msg_id)
+                self._route_to_dlq(stream_name, msg_id, envelope, exc)
+            self._mark_for_ack(stream_name, msg_id)
 
-        for stream_name, msg_ids in ack_by_stream.items():
-            if msg_ids:
-                self.stream_client.ack(stream_name, CG_RISK, *msg_ids)
-
-        new_snapshots = self.engine.evaluate_ready_epochs()
-        if new_snapshots:
-            self.snapshots.extend(new_snapshots)
-            self.latest_snapshot = new_snapshots[-1]
+        new_snapshots: list[ValuationSnapshot] = []
+        self._drain_ledger(new_snapshots)
+        self._emit_ready_epochs(new_snapshots)
+        self._flush_acks()
         return new_snapshots
 
     def recover_pending(self, count: int = 500) -> list[ValuationSnapshot]:
@@ -180,8 +239,6 @@ class ValuationService:
             count=count,
             block_ms=0,
         )
-        if not entries:
-            return []
         return self._process_entries(entries)
 
     def process_once(
@@ -201,8 +258,8 @@ class ValuationService:
             count=count,
             block_ms=block_ms,
         )
-        if not entries:
-            return []
+        # Even without new entries, queued ledger batches or a previously failed epoch
+        # callback may now be processable.
         return self._process_entries(entries)
 
     def get_px_last(self) -> dict[str, dict[str, Any]]:

@@ -20,6 +20,7 @@ import redis
 from events.envelope import EventEnvelope
 from events.migrations import bootstrap_week2_accounts, ensure_test_database
 from events.streams import (
+    CG_RISK,
     STREAM_LEDGER_COMMITTED,
     STREAM_METRICS,
     STREAM_PRICES,
@@ -118,7 +119,15 @@ class _Feeder:
         usdt_try: str = "35",
         deltas: list[dict[str, str]] | None = None,
         max_entry_id: int = 1,
+        publish_prices: bool = True,
+        publish_ledger: bool = True,
     ) -> None:
+        if publish_prices:
+            self._prices(e, btc_usdt=btc_usdt, usdt_try=usdt_try)
+        if publish_ledger:
+            self._ledger(e, deltas=deltas, max_entry_id=max_entry_id)
+
+    def _prices(self, e: datetime, *, btc_usdt: str, usdt_try: str) -> None:
         prices = dict(BASELINE_USDT, BTC=btc_usdt)
         seq = int(e.timestamp())
         for i, (asset, px) in enumerate(sorted(prices.items())):
@@ -158,6 +167,10 @@ class _Feeder:
                 payload={"barrier_time": e.isoformat()},
             ),
         )
+
+    def _ledger(
+        self, e: datetime, *, deltas: list[dict[str, str]] | None, max_entry_id: int
+    ) -> None:
         self.batch_seq += 1
         self.sc.publish(
             STREAM_LEDGER_COMMITTED,
@@ -396,13 +409,18 @@ def test_dual_write_order_pg_before_xadd_and_crash_recovery(
     assert _row_count(seeded_engine_db, "re-order") == 4  # committed before XADD
     assert _metrics_messages(redis_db7, sc) == []
 
-    snapshot = eng.valuation.latest_snapshot
-    assert snapshot is not None
-    retry = eng.process_snapshot(snapshot)
+    # The failed epoch stays pending and its stream entries un-acked: the next call
+    # retries it (PG no-op, XADD succeeds) and only then XACKs.
+    assert eng.valuation.latest_snapshot is None
+    assert redis_db7.xpending(sc.stream_key(STREAM_PRICES), CG_RISK)["pending"] > 0
+    retry = eng.process_once()
+    assert [r.as_of for r in retry] == [e1]
     assert calls == ["pg", "xadd", "pg", "xadd"]
-    assert retry.inserted_kinds == ()
+    assert retry[0].inserted_kinds == ()
     msgs = _metrics_messages(redis_db7, sc)
     assert len(msgs) == 1 and msgs[0].payload["as_of"] == e1.isoformat()
+    assert redis_db7.xpending(sc.stream_key(STREAM_PRICES), CG_RISK)["pending"] == 0
+    assert redis_db7.xpending(sc.stream_key(STREAM_LEDGER_COMMITTED), CG_RISK)["pending"] == 0
 
 
 def test_two_runs_are_deterministic(seeded_engine_db: str, redis_db7: redis.Redis) -> None:
@@ -560,8 +578,14 @@ def test_epoch_includes_lcr_and_slippage_kinds(
     assert rows["slippage"]["payload"] == slip
 
 
-def _run_akis_c(dsn: str, r: redis.Redis, run_id: str) -> list[dict[str, Any]]:
-    """Pre-transfer epoch, transfer initiated, waiting, then OVERDUE (expected_by passed)."""
+def _run_akis_c(
+    dsn: str, r: redis.Redis, run_id: str, *, one_batch: bool = False
+) -> list[dict[str, Any]]:
+    """Pre-transfer epoch, transfer initiated, waiting, then OVERDUE (expected_by passed).
+
+    Returns `[{"lcr": ..., "valuation": ...}, ...]` per epoch. With `one_batch=True` all
+    four epochs are published first and consumed by a single `process_once`.
+    """
     from ledger.models import JournalEntrySpec, PostingSpec
     from ledger.repository import LedgerRepository
 
@@ -569,11 +593,14 @@ def _run_akis_c(dsn: str, r: redis.Redis, run_id: str) -> list[dict[str, Any]]:
     feeder = _Feeder(sc)
     t_pre = datetime(2022, 11, 8, 12, 0, tzinfo=timezone.utc)
     t0 = datetime(2022, 11, 8, 12, 1, tzinfo=timezone.utc)
-    # Process epoch by epoch: ValuationService applies every ledger delta read in a batch
-    # before evaluating ready epochs (see report), so feed/process one epoch at a time.
     results = []
+
+    def step() -> None:
+        if not one_batch:
+            results.extend(eng.process_once())
+
     feeder.epoch(t_pre)
-    results += eng.process_once()
+    step()
 
     corr = f"{run_id}-ftx-withdraw"
     entry = LedgerRepository(dsn=dsn).record_entry(
@@ -608,21 +635,28 @@ def _run_akis_c(dsn: str, r: redis.Redis, run_id: str) -> list[dict[str, Any]]:
         ],
         max_entry_id=entry.entry_id,
     )
-    results += eng.process_once()
+    step()
     for minutes in (10, 31):
         feeder.epoch(t0 + timedelta(minutes=minutes), max_entry_id=entry.entry_id)
-        results += eng.process_once()
+        step()
+    if one_batch:
+        results.extend(eng.process_once(count=1000))
     eng.close()
     assert [x.as_of for x in results] == [
         t_pre, t0, t0 + timedelta(minutes=10), t0 + timedelta(minutes=31)
     ]
-    return [x.payload["metrics"]["lcr"] for x in results]
+    return [
+        {k: x.payload["metrics"][k] for k in ("lcr", "valuation", "net_open_position")}
+        for x in results
+    ]
 
 
 def test_overdue_transfer_freezes_offshore_ftx_and_lowers_lcr_akis_c(
     seeded_engine_db: str, redis_db7: redis.Redis
 ) -> None:
-    pre, initiated, waiting, late = _run_akis_c(seeded_engine_db, redis_db7, "re-akisc")
+    pre, initiated, waiting, late = (
+        x["lcr"] for x in _run_akis_c(seeded_engine_db, redis_db7, "re-akisc")
+    )
 
     assert pre["frozen_counterparties"] == [] and pre["expected_arrivals"] == []
     # FR-1.4: 105M TRY moved to in_transit counts 0 in H while still expected.
@@ -654,7 +688,7 @@ def test_akis_c_lcr_is_deterministic_across_runs(
         text = json.dumps(p, sort_keys=True)
         return text.replace("re-akisc-a", "RUN").replace("re-akisc-b", "RUN")
 
-    assert Decimal(a[-1]["lcr"]) < Decimal(a[0]["lcr"])
+    assert Decimal(a[-1]["lcr"]["lcr"]) < Decimal(a[0]["lcr"]["lcr"])
 
     assert [norm(x) for x in a] == [norm(x) for x in b]
 
@@ -763,3 +797,74 @@ def test_slippage_live_book_cache_fallback_and_liquidity_multiplier() -> None:
     stale_cache.update(book)
     fallback = SlippageProvider(order_book_source=stale_cache).compute(ctx)
     assert fallback.payload["assets"]["BTC"]["book_kind"] == "synthetic"
+
+
+def test_akis_c_one_batch_equals_one_epoch_per_call(
+    seeded_engine_db: str, redis_db7: redis.Redis
+) -> None:
+    """Regression (NFR-3): metrics must not depend on how many messages one read returns."""
+    per_call = _run_akis_c(seeded_engine_db, redis_db7, "re-batch-a")
+    _reset_engine_db(seeded_engine_db)
+    one_batch = _run_akis_c(seeded_engine_db, redis_db7, "re-batch-b", one_batch=True)
+
+    def norm(p: Any) -> str:
+        text = json.dumps(p, sort_keys=True)
+        return text.replace("re-batch-a", "RUN").replace("re-batch-b", "RUN")
+
+    assert [norm(x) for x in per_call] == [norm(x) for x in one_batch]
+    # The pre-transfer epoch must not see the later in_transit delta.
+    pre = one_batch[0]["lcr"]
+    assert Decimal(pre["in_transit_try"]) == 0
+    assert Decimal(one_batch[2]["lcr"]["in_transit_try"]) == Decimal("105000000")
+
+
+_W_DELTAS = [
+    {"account": "assets:hot_wallet", "asset": "BTC", "amount": "-0.5"},
+    {"account": "liabilities:customer_pool", "asset": "BTC", "amount": "0.5"},
+]
+
+
+def _valuation_only(dsn: str, r: redis.Redis, run_id: str, mode: str) -> list[dict[str, Any]]:
+    from valuation.service import ValuationService
+
+    sc = StreamClient(redis_client=r, run_id=run_id)
+    svc = ValuationService(stream_client=sc, dsn=dsn, pricing_config_path=PRICING_PATH)
+    svc.initialize()
+    feeder = _Feeder(sc)
+    e1 = datetime(2022, 11, 8, 12, 1, tzinfo=timezone.utc)
+    e2 = datetime(2022, 11, 8, 12, 2, tzinfo=timezone.utc)
+    snaps = []
+    if mode == "per_call":
+        feeder.epoch(e1)
+        snaps += svc.process_once()
+        feeder.epoch(e2, btc_usdt="90000", deltas=_W_DELTAS)
+        snaps += svc.process_once()
+    elif mode == "one_batch":
+        feeder.epoch(e1)
+        feeder.epoch(e2, btc_usdt="90000", deltas=_W_DELTAS)
+        snaps += svc.process_once(count=1000)
+    else:  # ledger runs ahead of prices: E2's batch is read before E2's price barrier
+        feeder.epoch(e1)
+        feeder.epoch(e2, deltas=_W_DELTAS, publish_prices=False)
+        snaps += svc.process_once(count=1000)
+        assert [s.as_of for s in snaps] == [e1]
+        feeder.epoch(e2, btc_usdt="90000", publish_ledger=False)
+        snaps += svc.process_once(count=1000)
+    assert [s.as_of for s in snaps] == [e1, e2]
+    assert r.xpending(sc.stream_key(STREAM_LEDGER_COMMITTED), CG_RISK)["pending"] == 0
+    return [s.to_dict() for s in snaps]
+
+
+def test_valuation_service_two_epochs_in_one_batch_are_batch_size_independent(
+    seeded_engine_db: str, redis_db7: redis.Redis
+) -> None:
+    per_call = _valuation_only(seeded_engine_db, redis_db7, "val-a", "per_call")
+    one_batch = _valuation_only(seeded_engine_db, redis_db7, "val-b", "one_batch")
+    ledger_ahead = _valuation_only(seeded_engine_db, redis_db7, "val-c", "ledger_ahead")
+    assert per_call == one_batch == ledger_ahead
+
+    e1_btc, e2_btc = per_call[0]["by_asset"]["BTC"], per_call[1]["by_asset"]["BTC"]
+    assert Decimal(e1_btc["liabilities_qty"]) == Decimal("300")  # withdrawal not yet seen
+    assert Decimal(e2_btc["liabilities_qty"]) == Decimal("299.5")
+    assert Decimal(e1_btc["price_try"]) == Decimal("3500000")
+    assert Decimal(e2_btc["price_try"]) == Decimal("3150000")
