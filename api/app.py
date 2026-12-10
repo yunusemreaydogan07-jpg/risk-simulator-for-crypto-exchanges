@@ -1,7 +1,12 @@
 """FastAPI application (`api` process, SYSTEM_DESIGN §2.2, FR-8.1, FR-6.4, NFR-9, NFR-12).
 
-All reads use read-only PostgreSQL sessions. The ONE write path is
-``POST /actions/{id}/decision`` (ADR-0004): it updates only the decision fields of
+All reads use read-only PostgreSQL sessions. There are exactly two write paths, each with
+its own write connection executing one fixed statement:
+
+* ``POST /internal/notes`` (Hafta 7, NFR-9): ``NoteWriter`` INSERTs into ``agent_notes``
+  only. Called by agent-runner's own code after number verification; it is NOT one of the
+  LLM's tools (those are the read-only ``GET /agent/tools/*`` views, ``api.agent_tools``).
+* ``POST /actions/{id}/decision`` (ADR-0004): it updates only the decision fields of
 ``action_requests`` (``decision``, ``decided_by``, ``decided_at``, ``reason``,
 ``decision_as_of``) through ``DecisionWriter`` — a separate write-enabled connection that
 executes a single fixed UPDATE statement — and then XADDs to ``approvals``. Nothing here
@@ -25,7 +30,7 @@ import json
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
 from typing import Any
@@ -73,6 +78,8 @@ from limits.store import (
     BreachRecord,
     derive_limit_status,
 )
+from api import agent_tools
+from api.notes import NOTE_KINDS, NOTE_SELECT, NoteRecord, NoteWriter, subject_key_for
 from valuation.models import PricePoint
 from valuation.mtm import MarkToMarketEngine
 
@@ -264,6 +271,28 @@ class DecisionIn(BaseModel):
     as_of: str | None = None
 
 
+class NoteIn(BaseModel):
+    """Body of ``POST /internal/notes`` (agent-runner only; never an LLM tool)."""
+
+    kind: str
+    model: str
+    note_markdown: str
+    as_of: str | None = None
+    breach_id: int | None = None
+    limit_id: str | None = None
+    subject_key: str | None = None
+    ledger_watermark: str | None = None
+    max_entry_id: int = 0
+    price_snapshot_id: int | None = None
+    structured: dict[str, Any] = {}
+    tool_calls: list[Any] = []
+    verification: dict[str, Any] = {}
+    attempts: int = 1
+
+
+INTERNAL_TOKEN_HEADER = "X-Internal-Token"
+
+
 class ApiState:
     """Connections and read helpers shared by all endpoints."""
 
@@ -273,6 +302,8 @@ class ApiState:
         redis_url: str,
         run_id: str,
         limits_config: LimitsConfig | None = None,
+        internal_token: str | None = None,
+        news_loader: Any = None,
     ) -> None:
         self.dsn = read_only_dsn(dsn)
         self.redis_url = redis_url
@@ -283,6 +314,10 @@ class ApiState:
         self.limits_config = limits_config
         # The only write-enabled handle; see DecisionWriter (ADR-0004).
         self.decisions = DecisionWriter(dsn, self.run_id)
+        # Insert-only agent_notes writer (POST /internal/notes; NFR-9).
+        self.notes = NoteWriter(dsn, self.run_id)
+        self.internal_token = internal_token
+        self.news_loader = news_loader
         self.streams = StreamClient(redis_client=self.redis, run_id=self.run_id)
 
     def key(self, name: str) -> str:
@@ -638,13 +673,23 @@ def create_app(
     redis_url: str | None = None,
     run_id: str = "live",
     limits_config_path: str | os.PathLike[str] | None = DEFAULT_LIMITS_CONFIG_PATH,
+    internal_token: str | None = None,
+    news_loader: Any = None,
 ) -> FastAPI:
-    """Build the API bound to one PG database, one Redis and one `run_id` scope."""
+    """Build the API bound to one PG database, one Redis and one `run_id` scope.
+
+    ``internal_token`` (default env ``AGENT_INTERNAL_TOKEN``): when set,
+    ``POST /internal/notes`` requires header ``X-Internal-Token``. ``news_loader`` overrides
+    ``agent.news.load_news`` (tests).
+    """
     limits_config = (
         load_limits_config(limits_config_path) if limits_config_path is not None else None
     )
     state = ApiState(
-        dsn or DEFAULT_DSN, redis_url or DEFAULT_REDIS_URL, run_id, limits_config
+        dsn or DEFAULT_DSN, redis_url or DEFAULT_REDIS_URL, run_id, limits_config,
+        internal_token=(internal_token if internal_token is not None
+                        else os.getenv("AGENT_INTERNAL_TOKEN")) or None,
+        news_loader=news_loader,
     )
 
     @asynccontextmanager
@@ -1012,5 +1057,178 @@ def create_app(
             "published": published,
             "approvals_message_id": message_id,
         })
+
+    # -- AI agent read-only tools (FR-7.1, NFR-9, ADR-0007) ------------------------
+    # The LLM's ONLY tools. GET-only, read-only PG sessions, bounded by `as_of`.
+
+    @app.get("/agent/tools/exposure")
+    def agent_tool_exposure(
+        request: Request, as_of: str | None = Query(default=None)
+    ) -> DecimalJSONResponse:
+        s = st(request)
+        return _ok(agent_tools.exposure_view(s, _parse_as_of(as_of)))
+
+    @app.get("/agent/tools/limit_breach")
+    def agent_tool_limit_breach(
+        request: Request,
+        breach_id: int | None = Query(default=None),
+        limit_id: str | None = Query(default=None),
+        as_of: str | None = Query(default=None),
+    ) -> DecimalJSONResponse:
+        s = st(request)
+        if (breach_id is None) == (limit_id is None):
+            raise HTTPException(status_code=422, detail="give exactly one of breach_id, limit_id")
+        target = _parse_as_of(as_of)
+        body = agent_tools.limit_breach_view(
+            s, breach_id=breach_id, limit_id=limit_id, target=target
+        )
+        if body is None:
+            raise HTTPException(status_code=404, detail="no breach known at as_of")
+        return _ok(body)
+
+    @app.get("/agent/tools/price_history")
+    def agent_tool_price_history(
+        request: Request,
+        asset: str = Query(min_length=1, max_length=20),
+        start: str | None = Query(default=None),
+        end: str | None = Query(default=None),
+        as_of: str | None = Query(default=None),
+        interval: str = Query(default="1h"),
+    ) -> DecimalJSONResponse:
+        s = st(request)
+        if interval not in agent_tools.INTERVALS:
+            raise HTTPException(
+                status_code=422, detail=f"interval must be one of {list(agent_tools.INTERVALS)}"
+            )
+        cap = _parse_as_of(as_of)
+        end_t = _parse_as_of(end) or cap or _now()
+        if cap is not None and end_t > cap:
+            end_t = cap  # no look-ahead past as_of
+        start_t = _parse_as_of(start) or end_t - timedelta(hours=24)
+        if start_t > end_t:
+            raise HTTPException(status_code=422, detail="start must be <= end")
+        return _ok(agent_tools.price_history_view(
+            s, asset=asset, start=start_t, end=end_t, interval=interval
+        ))
+
+    @app.get("/agent/tools/news")
+    def agent_tool_news(
+        request: Request,
+        as_of: str | None = Query(default=None),
+        window_hours: int = Query(default=48, ge=1, le=24 * 30),
+    ) -> DecimalJSONResponse:
+        s = st(request)
+        target = _parse_as_of(as_of) or _now()
+        return _ok(agent_tools.news_view(
+            s, as_of=target, window_hours=window_hours, loader=s.news_loader
+        ))
+
+    # -- agent notes (FR-7.2..7.4, NFR-8) ------------------------------------------
+
+    @app.post("/internal/notes")
+    def internal_notes(request: Request, body: NoteIn) -> DecimalJSONResponse:
+        """agent-runner's note sink (NOT an LLM tool). Insert-only, idempotent."""
+        s = st(request)
+        if s.internal_token is not None and (
+            request.headers.get(INTERNAL_TOKEN_HEADER) != s.internal_token
+        ):
+            raise HTTPException(status_code=403, detail="internal endpoint")
+        if body.kind not in NOTE_KINDS:
+            raise HTTPException(status_code=422, detail=f"kind must be one of {list(NOTE_KINDS)}")
+        if not body.note_markdown.strip() or not body.model.strip():
+            raise HTTPException(status_code=422, detail="note_markdown and model are required")
+        if body.attempts < 1:
+            raise HTTPException(status_code=422, detail="attempts must be >= 1")
+        as_of = _parse_as_of(body.as_of)
+        limit_id = body.limit_id
+        watermark = _parse_as_of(body.ledger_watermark)
+        max_entry_id = body.max_entry_id
+        price_snapshot_id = body.price_snapshot_id
+        if body.kind == "breach_note":
+            if body.breach_id is None:
+                raise HTTPException(status_code=422, detail="breach_note requires breach_id")
+            # Audit references come from the breach row itself, not from the caller (NFR-8).
+            with s.pg() as conn:
+                try:
+                    row = conn.execute(
+                        "SELECT limit_id, as_of, ledger_watermark, max_entry_id, "
+                        "price_snapshot_id FROM limit_breaches WHERE id = %s AND run_id = %s",
+                        (body.breach_id, s.run_id),
+                    ).fetchone()
+                except psycopg.errors.UndefinedTable:
+                    row = None
+            if row is None:
+                raise HTTPException(status_code=404, detail=f"unknown breach {body.breach_id}")
+            limit_id, as_of, watermark, max_entry_id, price_snapshot_id = row
+        elif as_of is None:
+            raise HTTPException(status_code=422, detail="as_of is required")
+        key = subject_key_for(body.kind, breach_id=body.breach_id, as_of=as_of,
+                              subject_key=body.subject_key)
+        rec = s.notes.insert(
+            kind=body.kind, subject_key=key, breach_id=body.breach_id, limit_id=limit_id,
+            as_of=as_of, ledger_watermark=watermark, max_entry_id=int(max_entry_id or 0),
+            price_snapshot_id=price_snapshot_id, model=body.model.strip(),
+            note_markdown=body.note_markdown, structured=body.structured,
+            tool_calls=body.tool_calls, verification=body.verification,
+            attempts=body.attempts,
+        )
+        created = rec is not None
+        if rec is None:
+            with s.pg() as conn:
+                row = conn.execute(
+                    NOTE_SELECT + " WHERE run_id = %s AND kind = %s AND subject_key = %s",
+                    (s.run_id, body.kind, key),
+                ).fetchone()
+            rec = NoteRecord.from_row(row)
+        return _ok({"created": created, "note": rec.to_dict(include_tool_calls=False)},
+                   status_code=201 if created else 200)
+
+    @app.get("/notes")
+    def notes_list(
+        request: Request,
+        kind: str | None = Query(default=None),
+        breach_id: int | None = Query(default=None),
+        verified: bool | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=MAX_HISTORY_LIMIT),
+    ) -> DecimalJSONResponse:
+        s = st(request)
+        if kind is not None and kind not in NOTE_KINDS:
+            raise HTTPException(status_code=422, detail=f"kind must be one of {list(NOTE_KINDS)}")
+        where = " WHERE run_id = %s"
+        params: list[Any] = [s.run_id]
+        if kind is not None:
+            where += " AND kind = %s"
+            params.append(kind)
+        if breach_id is not None:
+            where += " AND breach_id = %s"
+            params.append(breach_id)
+        if verified is not None:
+            where += " AND verification_passed = %s"
+            params.append(verified)
+        with s.pg() as conn:
+            try:
+                rows = conn.execute(
+                    NOTE_SELECT + where + " ORDER BY as_of DESC, id DESC LIMIT %s",
+                    [*params, limit],
+                ).fetchall()
+            except psycopg.errors.UndefinedTable:
+                rows = []
+        return _ok({
+            "run_id": s.run_id, "kind": kind, "limit": limit,
+            "items": [NoteRecord.from_row(r).to_dict(include_tool_calls=False) for r in rows],
+        })
+
+    @app.get("/notes/{note_id}")
+    def note_detail(request: Request, note_id: int) -> DecimalJSONResponse:
+        s = st(request)
+        with s.pg() as conn:
+            try:
+                row = conn.execute(NOTE_SELECT + " WHERE id = %s AND run_id = %s",
+                                   (note_id, s.run_id)).fetchone()
+            except psycopg.errors.UndefinedTable:
+                row = None
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"unknown note {note_id}")
+        return _ok({"run_id": s.run_id, **NoteRecord.from_row(row).to_dict()})
 
     return app
