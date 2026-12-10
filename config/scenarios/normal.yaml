@@ -1,0 +1,22 @@
+# Normal-day baseline (FR-4.1, NFR-10): no behavioural shocks, routine traffic only.
+# All numeric multipliers/prices are YAML strings so they parse as Decimal (never float).
+name: "normal"
+description: "Sakin bir işlem günü: rutin yatırma/çekme, dilimli rebalance ve house işlemleri."
+mode: "normal"
+start_time: "2022-11-06T00:00:00+00:00"
+end_time: "2022-11-07T00:00:00+00:00"
+epoch_seconds: 60
+base_events_per_day: 10000
+
+archive_pairs:
+  "BTC/USDT": "BTCUSDT"
+  "ETH/USDT": "ETHUSDT"
+  "SOL/USDT": "SOLUSDT"
+  "FTT/USDT": "FTTUSDT"
+  "USDT/TRY": "USDTTRY"
+
+# USDCUSDT was not listed on Binance spot in Nov 2022.
+fallback_prices_usdt:
+  "USDC/USDT": "1.0000"
+
+shocks: []

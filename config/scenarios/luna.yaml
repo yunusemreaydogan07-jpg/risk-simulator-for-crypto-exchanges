@@ -1,0 +1,35 @@
+# LUNA/UST death spiral replay, 2022-05-07 .. 2022-05-14 (7 days).
+name: "luna"
+description: "UST depeg ve LUNA ölüm sarmalı: algoritmik stablecoin çöküşü ve panik çekimleri."
+mode: "crisis"
+start_time: "2022-05-07T00:00:00+00:00"
+end_time: "2022-05-14T00:00:00+00:00"
+epoch_seconds: 60
+base_events_per_day: 10000
+
+assets: ["BTC", "ETH", "USDT", "USDC", "SOL", "FTT", "LUNA", "UST", "TRY"]
+
+archive_pairs:
+  "BTC/USDT": "BTCUSDT"
+  "ETH/USDT": "ETHUSDT"
+  "SOL/USDT": "SOLUSDT"
+  "LUNA/USDT": "LUNAUSDT"
+  "UST/USDT": "USTUSDT"
+  "USDT/TRY": "USDTTRY"
+
+fallback_prices_usdt:
+  "USDC/USDT": "1.0000"
+  "FTT/USDT": "35.00"
+
+shocks:
+  - label: "ust_depeg_begins"            # 2022-05-09 00:00 UTC
+    start_offset_minutes: 2880
+    end_offset_minutes: 4320             # superseded by the death-spiral phase
+    withdrawal_multiplier: "3.0"
+    deposit_multiplier: "0.5"
+    liquidity_spread_multiplier: "2.5"
+  - label: "luna_death_spiral"           # 2022-05-10 00:00 UTC
+    start_offset_minutes: 4320
+    withdrawal_multiplier: "5.0"
+    deposit_multiplier: "0.2"
+    liquidity_spread_multiplier: "5.0"

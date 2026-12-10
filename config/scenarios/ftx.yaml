@@ -1,0 +1,35 @@
+# FTX collapse replay, 2022-11-06 .. 2022-11-12 (6 days = 8640 one-minute epochs).
+# Historical Binance prices + behavioural shocks (FR-4.2).
+name: "ftx"
+description: "FTX çöküşü: söylentiler, offshore_ftx çekim dondurması ve müşteri banka koşusu."
+mode: "crisis"
+start_time: "2022-11-06T00:00:00+00:00"
+end_time: "2022-11-12T00:00:00+00:00"
+epoch_seconds: 60
+base_events_per_day: 10000
+
+archive_pairs:
+  "BTC/USDT": "BTCUSDT"
+  "ETH/USDT": "ETHUSDT"
+  "SOL/USDT": "SOLUSDT"
+  "FTT/USDT": "FTTUSDT"
+  "USDT/TRY": "USDTTRY"
+
+# USDCUSDT was not listed on Binance spot in Nov 2022.
+fallback_prices_usdt:
+  "USDC/USDT": "1.0000"
+
+shocks:
+  - label: "ftx_early_rumors"            # 2022-11-07 00:00 UTC
+    start_offset_minutes: 1440
+    end_offset_minutes: 2880             # superseded by the freeze phase (no 2x*5x compounding)
+    withdrawal_multiplier: "2.0"
+    deposit_multiplier: "0.7"
+    liquidity_spread_multiplier: "2.0"
+  - label: "ftx_withdrawal_freeze_and_bank_run"   # 2022-11-08 00:00 UTC
+    start_offset_minutes: 2880
+    withdrawal_multiplier: "5.0"
+    deposit_multiplier: "0.3"
+    frozen_accounts:
+      - "assets:offshore_ftx"
+    liquidity_spread_multiplier: "4.0"

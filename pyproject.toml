@@ -21,7 +21,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["ledger*", "events*", "ingest*", "valuation*"]
+include = ["ledger*", "events*", "ingest*", "valuation*", "simulator*"]
 
 [tool.setuptools.package-data]
 ledger = ["schema.sql"]

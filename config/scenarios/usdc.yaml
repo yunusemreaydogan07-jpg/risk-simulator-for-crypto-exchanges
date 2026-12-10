@@ -1,0 +1,28 @@
+# SVB / USDC depeg replay, 2023-03-10 .. 2023-03-14 (4 days).
+# USDC is valued from the USDCUSDT market price, never assumed to be 1 USDT (§2.6).
+name: "usdc"
+description: "SVB iflası: hafta sonu banka transferi durması ve USDC depeg (~0,87)."
+mode: "crisis"
+start_time: "2023-03-10T00:00:00+00:00"
+end_time: "2023-03-14T00:00:00+00:00"
+epoch_seconds: 60
+base_events_per_day: 10000
+
+archive_pairs:
+  "BTC/USDT": "BTCUSDT"
+  "ETH/USDT": "ETHUSDT"
+  "SOL/USDT": "SOLUSDT"
+  "USDC/USDT": "USDCUSDT"
+  "USDT/TRY": "USDTTRY"
+
+fallback_prices_usdt:
+  "FTT/USDT": "1.20"
+
+shocks:
+  - label: "svb_weekend_bank_halt_and_depeg"   # 2023-03-11 00:00 .. 2023-03-13 00:00 UTC
+    start_offset_minutes: 1440
+    end_offset_minutes: 4320
+    withdrawal_multiplier: "3.5"
+    deposit_multiplier: "0.4"
+    bank_transfer_halted: true
+    liquidity_spread_multiplier: "3.0"

@@ -82,9 +82,9 @@ risk-platform/
 - **Çıktı:** fiyat değiştikçe değerleme katmanındaki TL karşılıkları anlık güncelleniyor (ledger'daki orijinal varlık kayıtları değişmez kalıyor)
 
 ### Hafta 3 — Simülatör
-- [ ] Normal gün simülatörü: rastgele yatırma/çekme, alım-satım
-- [ ] Kriz senaryoları: geçmiş fiyatları yeniden oynat + davranış ekle (ör. FTX'te çekim talebi 5 katına çıkar, karşı taraf hesabı dondurulur)
-- [ ] Hız ayarı: 1 gün = 1 dakika gibi
+- [x] Normal gün simülatörü: rastgele yatırma/çekme, alım-satım
+- [x] Kriz senaryoları: geçmiş fiyatları yeniden oynat + davranış ekle (ör. FTX'te çekim talebi 5 katına çıkar, karşı taraf hesabı dondurulur)
+- [x] Hız ayarı: 1 gün = 1 dakika gibi
 - **Çıktı:** `python -m simulator --scenario ftx` çalışıyor
 
 ### Hafta 4 — Piyasa ve likidite riski
