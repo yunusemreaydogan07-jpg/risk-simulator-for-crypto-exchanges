@@ -35,3 +35,14 @@ methods:
 # Output quantization (TRY amounts and dimensionless ratios).
 money_quantum: "0.01"
 ratio_quantum: "0.000000000001"
+
+# Named overlays selected with `--market-risk-profile <name>` (risk-engine) or
+# load_market_risk_config(profile=...). Crisis replays cover only a few days, so the
+# replay profile samples hourly (VaR scaled by sqrt(24)) over a short window unless
+# pre-scenario daily history is preloaded (ADR-0005 §2, §4).
+profiles:
+  replay:
+    sample_period_minutes: 60
+    lookback_days: 30
+    min_observations: 24
+    history_max_age_minutes: 180

@@ -7,3 +7,4 @@ __pycache__/
 node_modules/
 .next/
 data/cache/
+dump.rdb

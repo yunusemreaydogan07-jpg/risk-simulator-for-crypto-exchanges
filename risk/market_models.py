@@ -142,8 +142,19 @@ class MarketRiskConfig:
         return cls(**kwargs)
 
     @classmethod
-    def from_yaml(cls, path: Path | str = DEFAULT_MARKET_RISK_CONFIG_PATH) -> MarketRiskConfig:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    def from_yaml(
+        cls,
+        path: Path | str = DEFAULT_MARKET_RISK_CONFIG_PATH,
+        *,
+        profile: str | None = None,
+    ) -> MarketRiskConfig:
+        """Load YAML; `profile` overlays `profiles.<profile>` keys on the base settings."""
+        data = dict(yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {})
+        profiles = data.pop("profiles", None) or {}
+        if profile is not None:
+            if profile not in profiles:
+                raise ValueError(f"unknown market risk profile {profile!r}")
+            data.update(profiles[profile] or {})
         return cls.from_mapping(data)
 
     def to_dict(self) -> dict[str, Any]:

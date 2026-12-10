@@ -51,6 +51,7 @@ __all__ = [
     "AlignedReturns",
     "PriceSeries",
     "aligned_log_returns",
+    "bucket_end",
     "compose_try_prices",
     "compute_market_risk",
     "compute_var",
@@ -77,12 +78,18 @@ PriceSeries = Sequence[tuple[datetime, Decimal]]
 
 def load_market_risk_config(
     path: Path | str = DEFAULT_MARKET_RISK_CONFIG_PATH,
+    *,
+    profile: str | None = None,
 ) -> MarketRiskConfig:
-    """Load `config/market_risk.yaml` (falls back to defaults when the file is absent)."""
+    """Load `config/market_risk.yaml` (falls back to defaults when the file is absent).
+
+    `profile` (e.g. `"replay"`) overlays the keys of `profiles.<profile>` on top of the
+    base settings.
+    """
     p = Path(path)
     if not p.exists():
         return MarketRiskConfig()
-    return MarketRiskConfig.from_yaml(p)
+    return MarketRiskConfig.from_yaml(p, profile=profile)
 
 
 # ---------------------------------------------------------------------------
@@ -130,8 +137,12 @@ def net_open_positions(snapshot: ValuationSnapshot) -> NetOpenPositionReport:
 # ---------------------------------------------------------------------------
 
 
+def bucket_end(t: datetime, sample_period_minutes: int) -> datetime:
+    """Right-closed UTC-anchored bucket end: smallest multiple of the period >= `t`."""
+    return _bucket_end(parse_aware_utc(t, "t"), timedelta(minutes=sample_period_minutes))
+
+
 def _bucket_end(t: datetime, period: timedelta) -> datetime:
-    """Right-closed UTC-anchored bucket end: smallest multiple of `period` >= t."""
     elapsed_us = (t - _EPOCH) // _ONE_US
     period_us = period // _ONE_US
     return _EPOCH + timedelta(microseconds=-(-elapsed_us // period_us) * period_us)
