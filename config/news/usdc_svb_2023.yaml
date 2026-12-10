@@ -1,0 +1,64 @@
+# Silicon Valley Bank kapanışı ve USDC sabit sapması (Mart 2023) — elle derlenmiş, olgusal liste.
+# Kurallar için ftx_2022.yaml başlığına bakın.
+source_set: "usdc_svb_2023"
+items:
+  - id: "svb-2023-03-10-closure"
+    published_at: "2023-03-10T18:00:00+00:00"
+    title: "Silicon Valley Bank kapatıldı, FDIC kayyum olarak atandı"
+    summary: >-
+      Kaliforniya Finansal Koruma ve İnovasyon Dairesi Silicon Valley Bank'ı kapattı ve ABD
+      Federal Mevduat Sigorta Kurumu'nu (FDIC) kayyum olarak atadı.
+    source: "FDIC basın açıklaması"
+    tags: ["bank", "banking_stress"]
+    assets: []
+    counterparties: []
+    entities: ["Silicon Valley Bank", "FDIC"]
+
+  - id: "usdc-2023-03-11-circle-svb-exposure"
+    published_at: "2023-03-11T05:00:00+00:00"
+    title: "Circle, USDC rezervlerinin 3,3 milyar dolarının SVB'de bulunduğunu açıkladı"
+    summary: >-
+      USDC ihraççısı Circle, yaklaşık 40 milyar dolarlık USDC rezervinin 3,3 milyar dolarının
+      Silicon Valley Bank'ta tutulduğunu ve bu tutara erişimin belirsiz olduğunu açıkladı.
+    source: "Circle açıklaması"
+    tags: ["stablecoin", "bank", "reserve_exposure"]
+    assets: ["USDC"]
+    counterparties: []
+    entities: ["Circle", "Silicon Valley Bank"]
+
+  - id: "usdc-2023-03-11-depeg"
+    published_at: "2023-03-11T12:00:00+00:00"
+    title: "USDC 1 dolar sabitinden saptı; Coinbase USDC-USD dönüşümlerini durdurdu"
+    summary: >-
+      USDC, 11 Mart'ta 0,90 doların altına kadar geriledi. Coinbase, banka kapalıyken USDC-USD
+      dönüşümlerini geçici olarak durdurdu.
+    source: "Reuters; Coinbase duyurusu"
+    tags: ["stablecoin", "depeg", "bank"]
+    assets: ["USDC"]
+    counterparties: []
+    entities: ["Circle", "Coinbase"]
+
+  - id: "svb-2023-03-12-joint-statement"
+    published_at: "2023-03-12T23:00:00+00:00"
+    title: "ABD Hazinesi, Fed ve FDIC: SVB mevduat sahiplerinin tamamı korunacak"
+    summary: >-
+      ABD Hazine Bakanlığı, Federal Rezerv ve FDIC ortak açıklamayla SVB'deki tüm mevduatlara
+      13 Mart'tan itibaren erişilebileceğini duyurdu. Aynı açıklamada Signature Bank'ın
+      kapatıldığı bildirildi.
+    source: "ABD Hazine Bakanlığı, Federal Rezerv ve FDIC ortak açıklaması"
+    tags: ["bank", "banking_stress", "policy"]
+    assets: ["USDC"]
+    counterparties: []
+    entities: ["Silicon Valley Bank", "Signature Bank", "FDIC", "Federal Reserve"]
+
+  - id: "usdc-2023-03-13-repeg"
+    published_at: "2023-03-13T12:00:00+00:00"
+    title: "USDC 1 dolar sabitine büyük ölçüde geri döndü"
+    summary: >-
+      Ortak açıklamanın ardından USDC 1 dolara yaklaştı. Circle, SVB'deki rezervlerin tamamına
+      erişileceğini ve itfaların normal şekilde süreceğini açıkladı.
+    source: "Circle açıklaması; Reuters"
+    tags: ["stablecoin", "repeg"]
+    assets: ["USDC"]
+    counterparties: []
+    entities: ["Circle"]

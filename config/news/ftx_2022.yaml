@@ -1,0 +1,98 @@
+# FTX / Alameda çöküşü (Kasım 2022) — elle derlenmiş, olgusal haber listesi (FR-7.1 `get_news`).
+#
+# Kurallar (agent/news.py tarafından doğrulanır):
+#   * `published_at` UTC ve TEMKİNLİ: gerçek yayın anına eşit ya da biraz sonrası seçilir;
+#     böylece replay'de agent bir haberi gerçekte yayınlanmadan önce göremez (look-ahead yok).
+#   * Özetler kısa ve nötrdür; yorum/tahmin içermez. Kaynak her kayıtta adıyla yazılır.
+#   * `counterparties` yalnızca DemoBorsa hesap kodlarıdır (`assets:<ad>`); dış kurumlar
+#     `entities` altında listelenir.
+#   * Haber metni LLM'e GÜVENİLMEYEN VERİ olarak verilir (ADR-0007, prompt injection).
+source_set: "ftx_2022"
+items:
+  - id: "ftx-2022-11-02-coindesk-alameda"
+    published_at: "2022-11-02T23:00:00+00:00"
+    title: "CoinDesk: Alameda Research bilançosu büyük ölçüde FTT'ye dayanıyor"
+    summary: >-
+      CoinDesk, Alameda Research'e ait sızdırılmış bir bilançoyu haberleştirdi. Habere göre
+      varlıkların önemli bir kısmı FTX'in kendi çıkardığı FTT tokenından ve FTT teminatından
+      oluşuyor; bu durum FTX ile Alameda arasındaki bağ konusunda soru işaretleri doğurdu.
+    source: "CoinDesk"
+    tags: ["counterparty", "offshore_exchange", "balance_sheet"]
+    assets: ["FTT"]
+    counterparties: ["assets:offshore_ftx"]
+    entities: ["Alameda Research", "FTX"]
+
+  - id: "ftx-2022-11-06-binance-ftt-sale"
+    published_at: "2022-11-06T16:00:00+00:00"
+    title: "Binance CEO'su elindeki FTT'leri satacaklarını duyurdu"
+    summary: >-
+      Binance CEO'su Changpeng Zhao, son açıklamalar nedeniyle Binance'in elindeki kalan FTT
+      pozisyonunu tasfiye edeceğini sosyal medyadan duyurdu. Açıklamanın ardından FTX'ten
+      çekim talepleri arttı.
+    source: "Changpeng Zhao (Binance CEO), X/Twitter açıklaması"
+    tags: ["counterparty", "offshore_exchange", "token_sale"]
+    assets: ["FTT"]
+    counterparties: ["assets:offshore_ftx"]
+    entities: ["Binance", "FTX"]
+
+  - id: "ftx-2022-11-08-withdrawals-halted"
+    published_at: "2022-11-08T12:00:00+00:00"
+    title: "FTX'te kripto çekimleri fiilen durdu"
+    summary: >-
+      Zincir üstü veriler ve kullanıcı raporları, FTX'ten kripto para çekimlerinin fiilen
+      durduğunu gösterdi. Borsada bekleyen çekim talepleri işlenmedi.
+    source: "Zincir üstü veriler; Reuters ve CoinDesk haberleri"
+    tags: ["counterparty", "offshore_exchange", "withdrawal_freeze"]
+    assets: ["FTT", "USDT", "BTC"]
+    counterparties: ["assets:offshore_ftx"]
+    entities: ["FTX"]
+
+  - id: "ftx-2022-11-08-binance-loi"
+    published_at: "2022-11-08T16:30:00+00:00"
+    title: "Binance, FTX.com'u satın almak için bağlayıcı olmayan niyet mektubu imzaladı"
+    summary: >-
+      FTX CEO'su Sam Bankman-Fried ve Binance CEO'su Changpeng Zhao, FTX'in likidite sıkışıklığı
+      nedeniyle Binance'in FTX.com'u satın almak üzere bağlayıcı olmayan bir niyet mektubu
+      imzaladığını açıkladı. Anlaşma durum tespiti (due diligence) şartına bağlıydı. FTT aynı
+      gün sert değer kaybetti.
+    source: "Sam Bankman-Fried ve Changpeng Zhao, X/Twitter açıklamaları"
+    tags: ["counterparty", "offshore_exchange", "acquisition"]
+    assets: ["FTT"]
+    counterparties: ["assets:offshore_ftx"]
+    entities: ["Binance", "FTX"]
+
+  - id: "ftx-2022-11-09-binance-withdraws"
+    published_at: "2022-11-09T22:30:00+00:00"
+    title: "Binance, FTX'i satın alma anlaşmasından çekildi"
+    summary: >-
+      Binance, durum tespiti sonuçları, müşteri fonlarının yanlış yönetildiğine ilişkin haberler
+      ve ABD kurumlarının olası soruşturmaları gerekçesiyle FTX.com'u satın almayacağını açıkladı.
+    source: "Binance kurumsal açıklaması"
+    tags: ["counterparty", "offshore_exchange", "acquisition"]
+    assets: ["FTT"]
+    counterparties: ["assets:offshore_ftx"]
+    entities: ["Binance", "FTX"]
+
+  - id: "ftx-2022-11-10-bahamas-scb-freeze"
+    published_at: "2022-11-10T23:59:00+00:00"
+    title: "Bahamalar Menkul Kıymetler Komisyonu FTX Digital Markets'in varlıklarını dondurdu"
+    summary: >-
+      Bahamalar Menkul Kıymetler Komisyonu, FTX'in Bahamalar'daki birimi FTX Digital Markets'in
+      varlıklarını dondurdu ve şirketin kaydını askıya aldı.
+    source: "Securities Commission of the Bahamas açıklaması"
+    tags: ["counterparty", "offshore_exchange", "regulatory"]
+    assets: []
+    counterparties: ["assets:offshore_ftx"]
+    entities: ["FTX Digital Markets", "Securities Commission of the Bahamas"]
+
+  - id: "ftx-2022-11-11-chapter-11"
+    published_at: "2022-11-11T15:00:00+00:00"
+    title: "FTX Group ABD'de Chapter 11 iflas koruması başvurusu yaptı"
+    summary: >-
+      FTX Trading, FTX US, Alameda Research ve bağlı yaklaşık 130 şirket Delaware'de Chapter 11
+      başvurusunda bulundu. Sam Bankman-Fried CEO'luktan ayrıldı; yerine John J. Ray III atandı.
+    source: "FTX Group basın açıklaması"
+    tags: ["counterparty", "offshore_exchange", "default", "bankruptcy"]
+    assets: ["FTT"]
+    counterparties: ["assets:offshore_ftx"]
+    entities: ["FTX", "Alameda Research"]

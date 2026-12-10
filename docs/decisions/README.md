@@ -10,7 +10,7 @@ Bu dizin, DemoBorsa Gerçek Zamanlı Finansal Risk Platformu'nun temel mimari ve
 | `ADR-0004` | [Limit Aşımında Otomatik Aksiyon ve İnsan Onayı Sınırı](0004-otomatik-aksiyon-ve-insan-onayi.md) | Hafta 5 | Kabul Edildi |
 | `ADR-0005` | [VaR Yöntemi Seçimi (Tarihsel / Parametrik / EWMA) ve Kripto Kalibrasyonu](0005-var-yontemi-ve-kripto-kalibrasyonu.md) | Hafta 4 | Kabul Edildi |
 | `ADR-0006` | [Stres Altında Korelasyon Varsayımı (`ρ → 1`) ve Stres Motoru Tasarımı](0006-stres-altinda-korelasyon.md) | Hafta 6 | Kabul Edildi |
-| `ADR-0007` | AI Risk Agent Yetki Sınırı (Salt-Okunur Öneri vs. İcra) | Hafta 7 | Planlandı |
+| `ADR-0007` | [AI Risk Agent Yetki Sınırı (Salt-Okunur Öneri vs. İcra)](0007-ai-agent-yetki-siniri.md) | Hafta 7 | Kabul Edildi |
 | `ADR-0008` | [Geçmiş Emir Defteri Olmadan Sentetik Likidite ve Slippage Modellemesi](0008-sentetik-likidite-ve-slippage.md) | Hafta 4 & 6 | Kabul Edildi (Hafta 6 kalibrasyonu) |
 
 İlgili ana mimari doküman için bkz. [RFC-0001](../RFC.md).

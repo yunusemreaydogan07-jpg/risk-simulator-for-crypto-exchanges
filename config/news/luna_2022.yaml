@@ -1,0 +1,65 @@
+# Terra (UST/LUNA) çöküşü (Mayıs 2022) — elle derlenmiş, olgusal haber listesi.
+# Kurallar için ftx_2022.yaml başlığına bakın (temkinli `published_at`, nötr özet, kaynak adı).
+source_set: "luna_2022"
+items:
+  - id: "luna-2022-05-08-ust-first-depeg"
+    published_at: "2022-05-08T06:00:00+00:00"
+    title: "UST algoritmik stablecoin'i 1 dolar sabitinden kısa süreliğine saptı"
+    summary: >-
+      Terra ekosisteminin algoritmik stablecoin'i UST, Curve havuzlarındaki büyük satışlar ve
+      Anchor protokolünden çekilen mevduatların ardından 7 Mayıs'ta 1 doların bir miktar altına
+      indi; fiyat daha sonra kısmen toparlandı.
+    source: "CoinDesk; zincir üstü veriler"
+    tags: ["stablecoin", "depeg", "contagion"]
+    assets: ["LUNA", "UST"]
+    counterparties: []
+    entities: ["Terraform Labs", "Curve", "Anchor Protocol"]
+
+  - id: "luna-2022-05-09-lfg-reserves"
+    published_at: "2022-05-09T06:00:00+00:00"
+    title: "Luna Foundation Guard, UST sabitini savunmak için rezervlerini kullanacağını açıkladı"
+    summary: >-
+      Luna Foundation Guard (LFG), UST'nin sabitini korumak amacıyla BTC rezervlerinin bir
+      kısmını piyasa yapıcılara borç olarak aktaracağını duyurdu. Bu, piyasada BTC satış baskısı
+      beklentisine yol açtı.
+    source: "Luna Foundation Guard açıklaması"
+    tags: ["stablecoin", "depeg", "market"]
+    assets: ["UST", "BTC"]
+    counterparties: []
+    entities: ["Luna Foundation Guard"]
+
+  - id: "luna-2022-05-10-ust-depeg-deepens"
+    published_at: "2022-05-10T12:00:00+00:00"
+    title: "UST'nin sabitten sapması derinleşti, LUNA sert düştü"
+    summary: >-
+      UST 9–10 Mayıs'ta 1 doların belirgin biçimde altına geriledi. UST'nin LUNA'ya dönüşüm
+      mekanizması LUNA arzını hızla artırdı ve LUNA fiyatı sert düştü.
+    source: "CoinDesk; Reuters"
+    tags: ["stablecoin", "depeg", "contagion", "market"]
+    assets: ["UST", "LUNA", "BTC"]
+    counterparties: []
+    entities: ["Terraform Labs"]
+
+  - id: "luna-2022-05-12-usdt-wobble"
+    published_at: "2022-05-12T12:00:00+00:00"
+    title: "Tether (USDT) kısa süreliğine 1 doların altına indi"
+    summary: >-
+      UST çöküşünün yarattığı güven kaybıyla USDT, 12 Mayıs'ta bazı borsalarda kısa süreliğine
+      1 doların altında işlem gördü; Tether itfa taleplerini karşılamaya devam ettiğini açıkladı.
+    source: "Reuters; Tether açıklaması"
+    tags: ["stablecoin", "depeg", "contagion"]
+    assets: ["USDT"]
+    counterparties: []
+    entities: ["Tether"]
+
+  - id: "luna-2022-05-12-terra-halt"
+    published_at: "2022-05-12T20:00:00+00:00"
+    title: "Terra blok zinciri durduruldu; büyük borsalar LUNA/UST işlemlerini askıya aldı"
+    summary: >-
+      Terra doğrulayıcıları, saldırı riskini azaltmak için Terra blok zincirini durdurdu. Binance
+      dahil büyük borsalar LUNA ve UST işlemlerini askıya aldı veya kısıtladı.
+    source: "Terraform Labs açıklaması; Binance duyurusu"
+    tags: ["stablecoin", "depeg", "market_halt"]
+    assets: ["LUNA", "UST"]
+    counterparties: []
+    entities: ["Terraform Labs", "Binance"]

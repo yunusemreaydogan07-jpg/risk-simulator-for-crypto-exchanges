@@ -114,11 +114,11 @@ risk-platform/
 - **Çıktı:** `backtest/results.md` + grafikler
 
 ### Hafta 7 — AI katmanı
-- [ ] Agent'ın araçları: `get_exposure`, `get_limit_breach`, `get_price_history`, `get_news` (haber için basit kaynak veya elle hazırlanmış olay listesi)
-- [ ] Limit aşımında: neden → etki → öneri formatında risk notu
-- [ ] Haftalık yönetim kurulu raporu (tek sayfa, rakamlar sistemden, yorum AI'dan)
-- [ ] Senaryo önerisi: "Şu habere göre şu senaryo eklenmeli"
-- [ ] Güvenlik: agent **aksiyon almaz**, sadece önerir → ADR
+- [x] Agent'ın araçları: `get_exposure`, `get_limit_breach`, `get_price_history`, `get_news` (haber için basit kaynak veya elle hazırlanmış olay listesi)
+- [x] Limit aşımında: neden → etki → öneri formatında risk notu
+- [x] Haftalık yönetim kurulu raporu (tek sayfa, rakamlar sistemden, yorum AI'dan)
+- [x] Senaryo önerisi: "Şu habere göre şu senaryo eklenmeli"
+- [x] Güvenlik: agent **aksiyon almaz**, sadece önerir → ADR
 - **Çıktı:** FTX replay sırasında agent'ın yazdığı gerçek notlar
 
 ### Hafta 8 — Dashboard, RFC final, demo

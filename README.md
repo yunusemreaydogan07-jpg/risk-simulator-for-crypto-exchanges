@@ -11,8 +11,9 @@ Hayali kripto borsası **DemoBorsa**'nın bireysel müşteri fraud'unu değil, k
 - **Hafta 3 tamamlandı:** Normal gün ve kriz senaryoları (`config/scenarios/*.yaml`: `normal`, `ftx`, `luna`, `usdc`), `data.binance.vision` arşiv önbelleği + çevrimdışı sentetik kriz fiyat sağlayıcısı (`simulator/archive.py`), seed-deterministik trafik üreticisi (`simulator/generator.py`), hız ayarlı saat (`simulator/clock.py`), `ledger_committed` watermark geri basıncı (`simulator/backpressure.py`), akış içi `epoch_end`/`heartbeat` bariyerli `python -m simulator` CLI'ı ve toplam 99 geçen entegrasyon testi (`tests/test_simulator_generator.py`, `tests/test_simulator_runner.py`, `tests/test_week3_e2e.py` dahil) hazır.
 - **Hafta 4 tamamlandı:** Piyasa riski (`risk/market.py`: coin bazında net açık pozisyon, %99 1 günlük tarihsel/parametrik/EWMA VaR, Expected Shortfall, EWMA volatilite; [ADR-0005](docs/decisions/0005-var-yontemi-ve-kripto-kalibrasyonu.md)), likidite riski (`risk/liquidity.py`: erişim katmanı ve TR mesai takvimine duyarlı kripto LCR, `OVERDUE` gecikmiş çekim ve karşı taraf dondurma, emir defteri ve sentetik derinlik üzerinden slippage; [ADR-0008](docs/decisions/0008-sentetik-likidite-ve-slippage.md)), epoch/saatlik metrikleri `metric_snapshots` + `metrics` akışına yazan streaming `risk-engine` (`python -m risk`, `migrations/0003_week4_risk_metrics.sql`; [ADR-0002](docs/decisions/0002-streaming-ve-periyodik-metrikler.md)) ve salt-okunur FastAPI (`python -m api`: `/health`, `/prices/latest`, `/metrics/latest`, `/metrics/{kind}`, `/risk/market`, `/risk/liquidity`, `/balance-sheet`) hazır; toplam 177 test geçiyor.
 - **Hafta 5 tamamlandı:** Karşı taraf maruziyeti ve yoğunlaşma (`risk/counterparty.py`: `COALESCE(counterparty_ref, code)` gruplaması, yoldaki varlıkların risk sahibine atfı, kategori kırılımı, en büyük pay, maruziyet/özsermaye — seed'de FTX 2,48×, HHI), YAML limit tanımları (`config/limits.yaml`: yeşil/sarı/kırmızı eşikler, sorumlu kişi, aksiyon şablonları, histerezis), `metrics` + `approvals` akışlarını tüketip `limit_breaches`/`action_requests` yazan ve `breaches` akışına yayınlayan `limit-engine` (`python -m limits`, `migrations/0004_week5_limits.sql`) ile insan onaylı aksiyon akışı (`/limits`, `/breaches`, `/actions`, `/actions/{id}`, `POST /actions/{id}/decision`; [ADR-0004](docs/decisions/0004-otomatik-aksiyon-ve-insan-onayi.md)) hazır.
-- **Hafta 6 devam ediyor:** Stres motoru (`risk/stress.py`; fiyat şoku, depeg, karşı taraf temerrüdü, banka tatili, `ρ → 1`; saatlik `stress` metriği, `stress.worst_loss_to_equity` limiti ve what-if listeleme; [ADR-0006](docs/decisions/0006-stres-altinda-korelasyon.md)) hazır; toplam 237 test geçiyor. Kriz replay ölçümü ve VaR backtest'i sürüyor.
-- **Hafta 7–8:** Salt-okunur AI risk agent'ı (Hafta 7) ve canlı `Next.js` risk terminali (Hafta 8) yol haritasına göre geliştirilecek.
+- **Hafta 6 devam ediyor:** Stres motoru (`risk/stress.py`; fiyat şoku, depeg, karşı taraf temerrüdü, banka tatili, `ρ → 1`; saatlik `stress` metriği, `stress.worst_loss_to_equity` limiti ve what-if listeleme; [ADR-0006](docs/decisions/0006-stres-altinda-korelasyon.md)) hazır; toplam 237 test geçiyor. Kriz replay ölçümü ve VaR backtest'i (`backtest/`) **yarım bırakıldı, ertelendi**: kod ve testleri hazır, `results.md` ve grafikler henüz üretilmedi; durum için [backtest/DURUM.md](backtest/DURUM.md).
+- **Hafta 7 tamamlandı (kod):** Claude tabanlı salt-okunur AI risk agent'ı (`agent/`; [ADR-0007](docs/decisions/0007-ai-agent-yetki-siniri.md)). Kırmızı ihlalde *Neden → Etki → Öneri* notu yazan `agent-runner` (`python -m agent`) yalnızca dört salt-okunur araç kullanır (`get_exposure`, `get_limit_breach`, `get_price_history`, `get_news`) ve nottaki her rakamı araç çıktılarına karşı doğrular (`agent/verify.py`). Haftalık tek sayfalık yönetim kurulu raporu (`python -m agent.board_report`) rakamları sistemden, yorumu AI'dan alır. Haberlere dayalı stres senaryosu önerisi (`python -m agent.scenario_suggest`) `config/stress_scenarios.yaml` şemasıyla doğrulanır ama uygulanmaz. Elle derlenmiş, look-ahead'siz haber listesi `config/news/` altındadır; notlar `agent_notes` tablosuna yazılır (`migrations/0005_week7_agent_notes.sql`). Toplam 330 test geçiyor (testler sahte LLM ile, ağsız). FTX replay'inde gerçek model notlarının üretimi API anahtarı gerektirir.
+- **Hafta 8:** Canlı `Next.js` risk terminali yol haritasına göre geliştirilecek.
 
 ---
 
@@ -68,6 +69,31 @@ curl -X POST http://127.0.0.1:8000/actions/1/decision \
   -d '{"decision": "approve", "decided_by": "cro", "reason": "FTX çekimleri gecikti"}'
 ```
 
+### AI risk agent'ı (Hafta 7)
+
+```bash
+# Kimlik bilgisi: `ant auth login` (tarayıcıyla giriş) ya da ANTHROPIC_API_KEY ortam değişkeni.
+# Varsayılan model claude-opus-5-5 (AGENT_MODEL / AGENT_EFFORT ile değiştirilebilir).
+# api'de AGENT_INTERNAL_TOKEN tanımlıysa agent süreçleri aynı değeri kullanmalıdır.
+export AGENT_INTERNAL_TOKEN=yerel-gizli-deger
+.venv/bin/python -m api --run-id live                      # agent araç uçları + not uçları
+
+# agent-runner: breaches akışını cg:agent altında tüketir, kırmızı ihlalde doğrulanmış not yazar
+.venv/bin/python -m agent --run-id live --api-url http://127.0.0.1:8000
+.venv/bin/python -m agent --run-id ftx-replay --llm offline   # replay / anahtarsız şablon not
+
+# Haftalık yönetim kurulu raporu (FR-7.3) ve haberlere göre senaryo önerisi (FR-7.4)
+.venv/bin/python -m agent.board_report --week-ending 2022-11-12T00:00:00+00:00
+.venv/bin/python -m agent.scenario_suggest --as-of 2022-11-08T13:00:00+00:00 --dry-run
+
+# Agent'ın salt-okunur araç uçları ve kaydedilen notlar
+curl "http://127.0.0.1:8000/agent/tools/news?as_of=2022-11-08T13:00:00%2B00:00&window_hours=72"
+curl "http://127.0.0.1:8000/notes?kind=board_report"
+curl http://127.0.0.1:8000/notes/1
+```
+
+Agent hiçbir aksiyonu uygulamaz ya da onaylamaz. Notları model değil agent kodu `POST /internal/notes` ile kaydeder; senaryo önerileri `config/stress_scenarios.yaml`'a yazılmaz.
+
 > **Not:** `ledger.seed_loader` varsayılan olarak `DATABASE_URL=postgresql://risk:riskpass@localhost:5432/demoborsa_risk` bağlantısını kullanır; `pytest` test paketi ise ana veritabanına dokunmadan izole `demoborsa_risk_test` veritabanı üzerinde çalışır.
 
 ---
@@ -81,4 +107,4 @@ curl -X POST http://127.0.0.1:8000/actions/1/decision \
 | [docs/RFC.md](docs/RFC.md) | RFC-0001 mimari tasarım dokümanı, Hafta 1 çekirdek kararları ve reddedilen alternatifler |
 | [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md) | Sistem mimarisi, Redis Streams sözleşmeleri, veri akışları, watermark determinizmi ve Hafta 2–7 şema genişlemesi |
 | [docs/tasarim-sorulari.md](docs/tasarim-sorulari.md) | Hafta 2 öncesi mimari ve veri akışı kararlarının dizini (1–9 tamamı kapatıldı) |
-| [docs/decisions/README.md](docs/decisions/README.md) | Mimari Karar Kayıtları (ADR) indeksi (`0001–0006` ve `0008` kabul edildi; `0007` Hafta 7) |
+| [docs/decisions/README.md](docs/decisions/README.md) | Mimari Karar Kayıtları (ADR) indeksi (`0001–0008` kabul edildi) |

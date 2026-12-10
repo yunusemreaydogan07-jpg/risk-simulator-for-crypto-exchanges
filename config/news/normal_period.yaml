@@ -1,0 +1,50 @@
+# Normal dönem (kriz dışı) haberleri: agent'ın her habere alarm üretmemesi için nötr kayıtlar.
+# Kurallar için ftx_2022.yaml başlığına bakın.
+source_set: "normal_period"
+items:
+  - id: "macro-2022-05-04-fomc-50bp"
+    published_at: "2022-05-04T18:30:00+00:00"
+    title: "Fed politika faizini 50 baz puan artırdı"
+    summary: >-
+      ABD Merkez Bankası (Fed), federal fon oranı hedef aralığını 50 baz puan artırarak
+      %0,75–1,00'e yükseltti ve bilanço küçültmeye Haziran'da başlayacağını açıkladı.
+    source: "Federal Reserve FOMC açıklaması"
+    tags: ["macro", "rates"]
+    assets: []
+    counterparties: []
+    entities: ["Federal Reserve"]
+
+  - id: "eth-2022-09-15-merge"
+    published_at: "2022-09-15T08:00:00+00:00"
+    title: "Ethereum hisse ispatına (proof-of-stake) geçişi tamamladı"
+    summary: >-
+      Ethereum ağı 'The Merge' olarak adlandırılan güncellemeyle iş ispatından hisse ispatına
+      geçti. Geçiş sırasında ağ kesintisiz çalışmaya devam etti.
+    source: "Ethereum Foundation"
+    tags: ["protocol", "neutral"]
+    assets: ["ETH"]
+    counterparties: []
+    entities: ["Ethereum Foundation"]
+
+  - id: "macro-2022-11-02-fomc-75bp"
+    published_at: "2022-11-02T18:30:00+00:00"
+    title: "Fed politika faizini 75 baz puan artırdı"
+    summary: >-
+      Fed, federal fon oranı hedef aralığını 75 baz puan artırarak %3,75–4,00'e yükseltti.
+    source: "Federal Reserve FOMC açıklaması"
+    tags: ["macro", "rates"]
+    assets: []
+    counterparties: []
+    entities: ["Federal Reserve"]
+
+  - id: "macro-2023-03-22-fomc-25bp"
+    published_at: "2023-03-22T18:30:00+00:00"
+    title: "Fed politika faizini 25 baz puan artırdı"
+    summary: >-
+      Fed, federal fon oranı hedef aralığını 25 baz puan artırarak %4,75–5,00'e yükseltti ve
+      ABD bankacılık sisteminin sağlam olduğunu belirtti.
+    source: "Federal Reserve FOMC açıklaması"
+    tags: ["macro", "rates"]
+    assets: []
+    counterparties: []
+    entities: ["Federal Reserve"]
