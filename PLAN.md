@@ -97,20 +97,20 @@ risk-platform/
 - **Çıktı:** her metriğin değeri API'den okunuyor
 
 ### Hafta 5 — Karşı taraf, yoğunlaşma, limitler
-- [ ] Karşı taraf maruziyeti: banka, saklama, market maker, yurt dışı borsa
-- [ ] Yoğunlaşma: en büyük karşı tarafın payı, HHI endeksi
-- [ ] Limit tanımları (YAML): yeşil / sarı / kırmızı eşikler, sorumlu kişi, aksiyon
-- [ ] Aksiyon motoru: uyarı, hedge önerisi, çekim yavaşlatma, **insan onayı gerektiren** aksiyonlar
-- [ ] Otomatik mi, insan mı → ADR
+- [x] Karşı taraf maruziyeti: banka, saklama, market maker, yurt dışı borsa
+- [x] Yoğunlaşma: en büyük karşı tarafın payı, HHI endeksi
+- [x] Limit tanımları (YAML): yeşil / sarı / kırmızı eşikler, sorumlu kişi, aksiyon
+- [x] Aksiyon motoru: uyarı, hedge önerisi, çekim yavaşlatma, **insan onayı gerektiren** aksiyonlar
+- [x] Otomatik mi, insan mı → ADR
 - **Çıktı:** limit aşımı olay olarak kaydediliyor ve aksiyon tetikleniyor
 
 ### Hafta 6 — Stres motoru ve backtest
-- [ ] Senaryo formatı: fiyat şokları, depeg, karşı taraf iflası, banka transfer durması
-- [ ] Senaryoları her saat mevcut bilanço üzerinde çalıştır
+- [x] Senaryo formatı: fiyat şokları, depeg, karşı taraf iflası, banka transfer durması
+- [x] Senaryoları her saat mevcut bilanço üzerinde çalıştır
 - [ ] Kriz replay: LUNA, FTX, USDC
 - [ ] Ölç: ilk alarm ne zaman, kaç saat önce, kaç yanlış alarm, en kötü anda maruziyet
 - [ ] VaR backtest: aşım sayısı beklenenle uyumlu mu?
-- [ ] Yeni ürün / coin listeleme simülasyonu (what-if): yeni eklenecek bir varlığın bilançoya, yoğunlaşmaya ve likiditeye marjinal etkisini stres motoru üzerinde simüle et
+- [x] Yeni ürün / coin listeleme simülasyonu (what-if): yeni eklenecek bir varlığın bilançoya, yoğunlaşmaya ve likiditeye marjinal etkisini stres motoru üzerinde simüle et
 - **Çıktı:** `backtest/results.md` + grafikler
 
 ### Hafta 7 — AI katmanı

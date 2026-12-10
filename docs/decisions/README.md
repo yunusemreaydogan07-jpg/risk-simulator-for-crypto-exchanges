@@ -7,9 +7,9 @@ Bu dizin, DemoBorsa Gerçek Zamanlı Finansal Risk Platformu'nun temel mimari ve
 | `ADR-0001` | [Çoklu Borsa Medyan Fiyat ve Manipülasyon Koruması](0001-fiyat-kaynagi-ve-manipulasyon-korumasi.md) | Hafta 2 | Kabul Edildi |
 | `ADR-0002` | [Gerçek Zamanlı (Streaming) ve Periyodik Metriklerin Ayrımı](0002-streaming-ve-periyodik-metrikler.md) | Hafta 4 | Kabul Edildi |
 | `ADR-0003` | [Ledger Tutarlılığı ve Çoklu Varlık Değerlemesi](0003-ledger-tutarlilik-ve-degerleme.md) | Hafta 1 | Kabul Edildi |
-| `ADR-0004` | Limit Aşımında Otomatik Aksiyon ve İnsan Onayı Sınırı | Hafta 5 | Planlandı |
+| `ADR-0004` | [Limit Aşımında Otomatik Aksiyon ve İnsan Onayı Sınırı](0004-otomatik-aksiyon-ve-insan-onayi.md) | Hafta 5 | Kabul Edildi |
 | `ADR-0005` | [VaR Yöntemi Seçimi (Tarihsel / Parametrik / EWMA) ve Kripto Kalibrasyonu](0005-var-yontemi-ve-kripto-kalibrasyonu.md) | Hafta 4 | Kabul Edildi |
-| `ADR-0006` | Stres Altında Korelasyon Varsayımı (`ρ → 1`) | Hafta 6 | Planlandı |
+| `ADR-0006` | [Stres Altında Korelasyon Varsayımı (`ρ → 1`) ve Stres Motoru Tasarımı](0006-stres-altinda-korelasyon.md) | Hafta 6 | Kabul Edildi |
 | `ADR-0007` | AI Risk Agent Yetki Sınırı (Salt-Okunur Öneri vs. İcra) | Hafta 7 | Planlandı |
 | `ADR-0008` | [Geçmiş Emir Defteri Olmadan Sentetik Likidite ve Slippage Modellemesi](0008-sentetik-likidite-ve-slippage.md) | Hafta 4 & 6 | Kabul Edildi (Hafta 6 kalibrasyonu) |
 
