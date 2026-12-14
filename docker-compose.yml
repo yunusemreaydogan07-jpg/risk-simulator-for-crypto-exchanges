@@ -27,5 +27,152 @@ services:
       retries: 10
       start_period: 5s
 
+  bootstrap:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://risk:riskpass@postgres:5432/demoborsa_risk
+    command:
+      - python
+      - -c
+      - "from events.migrations import bootstrap_week2_accounts; from api.notes import apply_week7_migrations; import os; dsn = os.environ['DATABASE_URL']; bootstrap_week2_accounts(dsn); apply_week7_migrations(dsn)"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: .
+    command: ["python", "-m", "api", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      DATABASE_URL: postgresql://risk:riskpass@postgres:5432/demoborsa_risk
+      REDIS_URL: redis://redis:6379/0
+      RUN_ID: ${RUN_ID:-live}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      AGENT_INTERNAL_TOKEN: ${AGENT_INTERNAL_TOKEN:-}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  ledger-writer:
+    build: .
+    command: ["python", "-m", "ledger.writer"]
+    environment:
+      DATABASE_URL: postgresql://risk:riskpass@postgres:5432/demoborsa_risk
+      REDIS_URL: redis://redis:6379/0
+      RUN_ID: ${RUN_ID:-live}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
+
+  risk-engine:
+    build: .
+    command:
+      - python
+      - -m
+      - risk
+      - --run-id
+      - ${RUN_ID:-live}
+      - --market-risk-profile
+      - ${MARKET_RISK_PROFILE:-replay}
+      - --liquidity-multiplier
+      - ${LIQUIDITY_MULTIPLIER:-1.0}
+    environment:
+      DATABASE_URL: postgresql://risk:riskpass@postgres:5432/demoborsa_risk
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
+
+  limit-engine:
+    build: .
+    command: ["python", "-m", "limits", "--run-id", "${RUN_ID:-live}"]
+    environment:
+      DATABASE_URL: postgresql://risk:riskpass@postgres:5432/demoborsa_risk
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
+
+  agent-runner:
+    build: .
+    command:
+      - python
+      - -m
+      - agent
+      - --api-url
+      - http://api:8000
+      - --redis-url
+      - redis://redis:6379/0
+      - --run-id
+      - ${RUN_ID:-live}
+      - --llm
+      - ${AGENT_LLM:-offline}
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      AGENT_INTERNAL_TOKEN: ${AGENT_INTERNAL_TOKEN:-}
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  dashboard:
+    build: ./dashboard
+    environment:
+      API_INTERNAL_URL: http://api:8000
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  simulator-ftx:
+    build: .
+    profiles: ["demo"]
+    command:
+      - python
+      - -m
+      - simulator
+      - --scenario
+      - ${DEMO_SCENARIO:-ftx}
+      - --run-id
+      - ${RUN_ID:-live}
+      - --speed
+      - ${SIM_SPEED:-60}
+      - --redis-url
+      - redis://redis:6379/0
+    depends_on:
+      redis:
+        condition: service_healthy
+      ledger-writer:
+        condition: service_started
+      risk-engine:
+        condition: service_started
+
 volumes:
   pgdata:

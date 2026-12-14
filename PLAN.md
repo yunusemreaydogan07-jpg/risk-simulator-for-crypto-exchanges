@@ -122,12 +122,12 @@ risk-platform/
 - **Çıktı:** FTX replay sırasında agent'ın yazdığı gerçek notlar
 
 ### Hafta 8 — Dashboard, RFC final, demo
-- [ ] Dashboard: bilanço, metrikler, limit durumu, alarm akışı, agent notları
-- [ ] RFC'nin son hali (reddedilen alternatifler dahil)
-- [ ] README: tek komutla çalıştırma
-- [ ] 3-4 dakikalık demo videosu: FTX replay
-- [ ] LinkedIn / CV için kısa açıklama
-- **Çıktı:** GitHub reposu + video + RFC
+- [x] Dashboard: bilanço, metrikler, limit durumu, alarm akışı, agent notları
+- [x] RFC'nin son hali (reddedilen alternatifler dahil)
+- [x] README: tek komutla çalıştırma
+- [ ] 3-4 dakikalık demo videosu: FTX replay (demo rehberi ve çalıştırıcı hazır: `docs/DEMO_SCRIPT.md`, `scripts/run_demo.py`; video kaydı kullanıcıya bırakıldı)
+- [x] LinkedIn / CV için kısa açıklama
+- **Çıktı:** GitHub reposu + demo rehberi + RFC (video kaydı hariç)
 
 ---
 

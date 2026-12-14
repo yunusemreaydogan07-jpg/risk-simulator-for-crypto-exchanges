@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -38,6 +38,7 @@ from typing import Any
 import psycopg
 import redis
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from psycopg import sql
@@ -91,6 +92,11 @@ KIND_VALUATION = "valuation"
 KIND_NET_OPEN_POSITION = "net_open_position"
 KIND_MARKET_RISK = "market_risk"
 KIND_LCR = "lcr"
+KIND_COUNTERPARTY = "counterparty"
+KIND_STRESS = "stress"
+KIND_SLIPPAGE = "slippage"
+
+DEFAULT_CORS_ORIGINS = ("http://localhost:3000", "http://127.0.0.1:3000")
 
 # Streams whose consumer groups are reported by /health (expected groups per §2.3).
 HEALTH_STREAMS: dict[str, tuple[str, ...]] = {
@@ -204,6 +210,17 @@ def _parse_as_of(value: str | None) -> datetime | None:
         return parse_aware_utc(value, "as_of")
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=f"invalid as_of: {exc}") from exc
+
+
+def resolve_cors_origins(cors_origins: Sequence[str] | None) -> list[str]:
+    """Explicit list, else env ``CORS_ORIGINS`` (comma-separated), else the dashboard defaults."""
+    if cors_origins is None:
+        raw = os.getenv("CORS_ORIGINS")
+        cors_origins = raw.split(",") if raw is not None else list(DEFAULT_CORS_ORIGINS)
+    out = [o.strip() for o in cors_origins if o and o.strip()]
+    if "*" in out:
+        return ["*"]
+    return out or list(DEFAULT_CORS_ORIGINS)
 
 
 def _decode(v: Any) -> Any:
@@ -675,6 +692,7 @@ def create_app(
     limits_config_path: str | os.PathLike[str] | None = DEFAULT_LIMITS_CONFIG_PATH,
     internal_token: str | None = None,
     news_loader: Any = None,
+    cors_origins: Sequence[str] | None = None,
 ) -> FastAPI:
     """Build the API bound to one PG database, one Redis and one `run_id` scope.
 
@@ -706,6 +724,13 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.api = state
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolve_cors_origins(cors_origins),
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "Last-Event-ID", "X-Internal-Token"],
+        expose_headers=["Last-Event-ID"],
+    )
 
     def st(request: Request) -> ApiState:
         return request.app.state.api  # type: ignore[no-any-return]
@@ -896,6 +921,159 @@ def create_app(
             "partial": result.partial,
             "payload": result.to_dict(),
         })
+
+    @app.get("/risk/counterparty")
+    def risk_counterparty(
+        request: Request,
+        as_of: str | None = None,
+        source: str = Query(default="auto", pattern="^(auto|on_demand)$"),
+    ) -> DecimalJSONResponse:
+        s = st(request)
+        target = _parse_as_of(as_of)
+        if source == "auto":
+            row = s.latest_metric(KIND_COUNTERPARTY, target)
+            if row is not None and (target is None or row["as_of"] == target):
+                return _ok({"run_id": s.run_id, "source": "metric_snapshots", **row})
+
+        from risk.counterparty import compute_counterparty_exposure
+
+        engine, effective = s.build_mtm(target)
+        snap = engine.compute_valuation(effective)
+        categories = {code: meta.category for code, meta in engine.account_meta().items()}
+        report = compute_counterparty_exposure(
+            engine.get_account_balances(), snap, account_categories=categories
+        )
+        return _ok({
+            "run_id": s.run_id,
+            "source": "on_demand",
+            "as_of": effective,
+            "kind": KIND_COUNTERPARTY,
+            "ledger_watermark": snap.ledger_watermark,
+            "max_entry_id": snap.max_entry_id,
+            "price_snapshot_id": None,
+            "stale_inputs": sorted(report.stale_inputs),
+            "stale": report.stale,
+            "partial": report.partial,
+            "payload": report.to_dict(),
+        })
+
+    def _open_transfers(s: ApiState, effective: datetime) -> list[Any]:
+        from risk.liquidity import fetch_open_transfers
+
+        with s.pg() as conn:
+            try:
+                return fetch_open_transfers(conn, effective)
+            except psycopg.errors.UndefinedTable:
+                return []
+
+    @app.get("/risk/stress")
+    def risk_stress(
+        request: Request,
+        as_of: str | None = None,
+        source: str = Query(default="auto", pattern="^(auto|on_demand)$"),
+    ) -> DecimalJSONResponse:
+        s = st(request)
+        target = _parse_as_of(as_of)
+        if source == "auto":
+            row = s.latest_metric(KIND_STRESS, target)
+            if row is not None and (target is None or row["as_of"] == target):
+                return _ok({"run_id": s.run_id, "source": "metric_snapshots", **row})
+
+        from risk.stress import load_stress_config, run_stress
+
+        engine, effective = s.build_mtm(target)
+        snap = engine.compute_valuation(effective)
+        report = run_stress(
+            engine.get_account_balances(), snap,
+            open_transfers=_open_transfers(s, effective), config=load_stress_config(),
+        )
+        return _ok({
+            "run_id": s.run_id,
+            "source": "on_demand",
+            "as_of": effective,
+            "kind": KIND_STRESS,
+            "ledger_watermark": snap.ledger_watermark,
+            "max_entry_id": snap.max_entry_id,
+            "price_snapshot_id": None,
+            "stale_inputs": sorted(report.stale_inputs),
+            "stale": report.stale,
+            "partial": report.partial,
+            "payload": report.to_dict(),
+        })
+
+    @app.get("/transfers/in-transit")
+    def transfers_in_transit(request: Request, as_of: str | None = None) -> DecimalJSONResponse:
+        from risk.liquidity import detect_overdue
+
+        s = st(request)
+        target = _parse_as_of(as_of)
+        engine, effective = s.build_mtm(target)
+        snap = engine.compute_valuation(effective)
+        transfers = _open_transfers(s, effective)
+        overdue_report = detect_overdue(transfers, effective)
+        items: list[dict[str, Any]] = []
+        total = Decimal(0)
+        total_overdue = Decimal(0)
+        for tr in transfers:
+            if tr.initiated_at > effective:
+                continue
+            if tr.asset == "TRY":
+                price: Decimal | None = Decimal(1)
+            else:
+                av = snap.by_asset.get(tr.asset)
+                price = av.price_try if av is not None and av.price_try > 0 else None
+            value = tr.amount * price if price is not None else None
+            is_overdue = effective > tr.expected_by
+            if value is not None:
+                total += value
+                if is_overdue:
+                    total_overdue += value
+            items.append({
+                "transfer_id": tr.correlation_id,
+                "from_account": tr.source_account_code,
+                "to_account": tr.dest_account_code,
+                "in_transit_account": tr.in_transit_account_code,
+                "asset": tr.asset,
+                "amount": tr.amount,
+                "value_try": value,
+                "initiated_at": tr.initiated_at,
+                "expected_by": tr.expected_by,
+                "risk_owner": tr.counterparty_ref,
+                "status": "OVERDUE" if is_overdue else "IN_TRANSIT",
+                "overdue_seconds": (
+                    max(0, int((effective - tr.expected_by).total_seconds()))
+                    if is_overdue else 0
+                ),
+            })
+        return _ok({
+            "run_id": s.run_id,
+            "as_of": effective,
+            "open_count": len(items),
+            "overdue_count": len(overdue_report.overdue),
+            "total_in_transit_try": total,
+            "total_overdue_try": total_overdue,
+            "frozen_counterparties": sorted(overdue_report.frozen_counterparties),
+            "items": items,
+        })
+
+    @app.get("/stream")
+    async def stream(
+        request: Request,
+        last_event_id: str | None = Query(default=None),
+        max_events: int | None = Query(default=None, ge=1, le=1000),
+        timeout_seconds: float | None = Query(default=None, gt=0, le=300),
+        keepalive_seconds: float = Query(default=15.0, ge=0.2, le=120.0),
+    ) -> Any:
+        from api.sse import stream_response
+
+        return stream_response(
+            state=st(request),
+            request=request,
+            last_event_id=request.headers.get("last-event-id") or last_event_id,
+            max_events=max_events,
+            timeout_seconds=timeout_seconds,
+            keepalive_seconds=keepalive_seconds,
+        )
 
     @app.get("/balance-sheet")
     def balance_sheet(

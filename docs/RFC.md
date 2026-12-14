@@ -2,11 +2,11 @@
 
 | Alan | Değer |
 |---|---|
-| **Durum** | Taslak v0 — Hafta 1 Çekirdek Kararları Onaylı (Seçenek A) |
+| **Durum** | Final (v1.0) — Hafta 1–8 Platformu Tamamlandı (Backtest raporu bilinçli ertelenmiş durumda) |
 | **Hedef Kurum (Referans)** | DemoBorsa (Simüle Edilmiş Kripto Varlık Platformu) |
 | **Kapsam** | 8 Haftalık Uygulama Yol Haritası (`ledger/`, `ingest/`, `simulator/`, `risk/`, `limits/`, `agent/`, `api/`, `dashboard/`, `backtest/`) |
 | **Referans Seed** | [seed.yaml](../seed.yaml) (`genesis-demoborsa-seed-v1`, `2022-11-06T00:00:00+00:00`) |
-| **İlgili ADR'ler** | [ADR İndeksi](decisions/README.md) · Kabul edilenler: ADR-0001, 0002, 0003, 0004, 0005, 0006, 0007, 0008 |
+| **İlgili ADR'ler** | [ADR İndeksi](decisions/README.md) · Kabul edilenler: ADR-0001, 0002, 0003, 0004, 0005, 0006, 0007, 0008 · Dağıtım: `docker compose up --build` |
 
 > **Özet:** Bu doküman, hayali bir kripto borsası olan **DemoBorsa**'nın bireysel müşteri fraud'unu değil, **kendi kurumsal finansal sağlığını** (varlık-yükümlülük dengesi, likidite erişim hızı, karşı taraf yoğunlaşması, net piyasa pozisyonu) gerçek zamanlı izleyen, limit ihlallerinde erken uyarı üreten ve FTX, LUNA/UST ile USDC/SVB krizleri üzerinde geriye dönük test edilebilen risk platformunun mimari tasarımını tanımlar.
 
@@ -155,23 +155,59 @@ Defter ve risk hesapları hiçbir zaman veritabanı sunucusunun sistem saatine (
 
 ## 6. Reddedilen Alternatifler
 
-Mimari sadeliği ve finansal doğruluğu korumak adına aşağıdaki üç alternatif bilinçli olarak reddedilmiştir:
+Mimari sadeliği, finansal doğruluğu ve operasyonel güvenliği korumak adına aşağıdaki alternatifler bilinçli olarak reddedilmiştir. İlk üçü Hafta 1 çekirdeğinden, son dördü Hafta 2–8 mimari kararlarından gelir.
 
 | Reddedilen Alternatif | Neden Reddedildi? | Ne Zaman Yeniden Değerlendirilir? |
 |---|---|---|
 | **1. Tekil Kullanıcı Bazlı 500 Bin Hesap Tutmak** | Borsanın kurumsal bilanço ve likidite sağlığını ölçmek için `liabilities:customer_pool` yeterlidir. 500 bin tekil müşteri alt-defteri tutmak gereksiz yazma yükü, indeks şişmesi ve KVKK/PII kapsamı yaratır; risk motoruna analitik katkı sağlamaz. | Müşteri segmenti bazlı davranışsal çekim modeli (ör. perakende vs. VIP çekim hızı ayrımı) gerektiğinde en fazla 2–3 toplu kova (bucket) eklenebilir; tekil kullanıcı hesabı yine tutulmaz. |
 | **2. Defterde Doğrudan TL Karşılığı Yazıp Fiyat Değiştikçe Geçmiş Satırları Güncellemek** | Muhasebenin değişmezlik (immutability) ilkesini bozar; fiilî varlık hareketleriyle fiyat kaynaklı gerçekleşmemiş kâr/zararı (MTM) birbirine karıştırır ve her fiyat tikinde geçmiş satırlara `UPDATE` gerektirerek `SUM(amount) = 0` tutarlılığını tehlikeye atar. | Hiçbir koşulda önerilmez; TL değerlemesi daima ayrı `Mark-to-Market` katmanında hesaplanacaktır ([ADR-0003](decisions/0003-ledger-tutarlilik-ve-degerleme.md)). |
 | **3. Kayan Noktalı `FLOAT` / `DOUBLE PRECISION` Veri Tipi Kullanmak** | IEEE 754 ikili kayan nokta temsili 18 ondalık basamaklı kripto kesirlerinde yuvarlama artığı üretir (`0.1 + 0.2 != 0.3`). Uzun replay serilerinde hayalet artıklar birikerek defter denge doğrulamasını bozar. | Defterde (`ledger/`) asla kullanılmaz; yalnızca `risk/` katmanında matris/istatistik hesapları (VaR, ES) sınırında kontrollü `Decimal → float64` dönüşümü yapılabilir. |
+| **4. Kafka Kullanmak (Redis Streams yerine)** | Tek makinede çalışan, tek komutla ayağa kalkması hedeflenen bir platform için Kafka + koordinasyon altyapısı gereksiz operasyonel yük getirir. Redis Streams tüketici grupları, `XTRIM MINID` ile bellek sınırlama ve `XAUTOCLAIM` ile takılı mesaj devralma ihtiyaçları için yeterlidir ([ADR-0002](decisions/0002-streaming-ve-periyodik-metrikler.md), [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md)). | Yatay bölme (partition) veya çok bölgeli, kalıcı ve uzun süreli olay saklama gerektiğinde. |
+| **5. LLM'e Yazma / Onay / Serbest SQL Aracı Vermek** | Halüsinasyon veya prompt injection durumunda yetkisiz aksiyon ya da yanlış rakam riski doğar. Bunun yerine agent'a yalnızca **4 salt-okunur HTTP ucu** (`get_exposure`, `get_limit_breach`, `get_price_history`, `get_news`) verilir, veritabanı bağlantısı yoktur ve nottaki her rakam araç çıktılarına karşı deterministik olarak doğrulanır (`agent/verify.py`, `NFR-9`, [ADR-0007](decisions/0007-ai-agent-yetki-siniri.md)). | Yetki genişletmesi yalnızca ayrı bir ADR, ayrı kimlik/denetim izi ve insan onayı kapısıyla düşünülür; bugün planlı değildir. |
+| **6. Otomatik Çekim Dondurma / Transfer Kesme** | Yanlış alarm, borsanın kendi eliyle müşteri paniği ve bank-run başlatmasına yol açabilir. Yalnızca uyarılar otomatiktir (`NOTIFIED`); para hareketi veya müşteri kısıtı içeren her aksiyon `PENDING_APPROVAL` ile insan onayı kapısına gider ve onay bile sistemde icra tetiklemez ([ADR-0004](decisions/0004-otomatik-aksiyon-ve-insan-onayi.md)). | Alarm hassasiyeti ve yanlış alarm oranı yeterli süre boyunca ölçülüp hukuki/operasyonel çerçeve netleştiğinde. |
+| **7. Geçmiş L2/L3 Emir Defteri Verisi Satın Almak (`Tardis.dev`)** | Ücretli veriye bağımlılık, projenin tek komutla yeniden üretilebilirliğini bozar. Bunun yerine parametrik sentetik kriz derinliği ve slippage eğrisi ile stres altında korelasyonun `ρ → 1` alındığı stres motoru kullanılır ([ADR-0008](decisions/0008-sentetik-likidite-ve-slippage.md), [ADR-0006](decisions/0006-stres-altinda-korelasyon.md)). | Gerçek kriz derinliğiyle kalibrasyon gerektiğinde ve veri maliyeti gerekçelendirildiğinde. |
 
 ---
 
-## 7. Açık System Design Soruları (Hafta 2–8 Yol Haritası)
+## 7. Mimari Karar Kayıtları (ADR 0001–0008)
 
-Hafta 1 çekirdeği dondurulmuş olup, kalan haftalarda her biri ayrı bir ADR ile netleştirilecek açık mimari sorular şunlardır:
+Hafta 1–8 boyunca açılan sekiz mimari sorunun tamamı **karara bağlanmıştır**. İndeks için bkz. [decisions/README.md](decisions/README.md).
 
-1. **ADR #1 — Çoklu Borsa Medyan Fiyat ve Outlier Filtresi (Hafta 2):** Tek bir borsanın API'sinde oluşabilecek manipülasyon veya anlık iğne (flash wick) riskine karşı birden fazla kaynaktan medyan fiyat alma, sapma eşiği (outlier rejection) kuralları ve delist edilmiş paritelerin (`FTT`, `LUNA`) tarihsel arşivlerden kesintisiz beslenmesi nasıl tasarlanacak?
-2. **ADR #2 — Streaming vs. Saatlik Batch Hesaplama Sınırı (Hafta 4):** Net açık pozisyon, MTM TL değerleme ve temel limit kontrolleri `< 2 sn` hedefiyle streaming çalışırken; EWMA/tarihsel VaR, Expected Shortfall ve tam bilanço stres testlerinin neden saatlik/periyodik batch olarak ayrıştırılacağı, iki katman arasındaki tazelik-maliyet dengesi nasıl çizilecek?
-3. **ADR #4 — Otomatik Aksiyon vs. İnsan Onayı State Machine'i (Hafta 5):** Ham yoğunlaşma payı, Kripto LCR ve `equity:house_inventory` özsermayesine oranlı stres kaybını birlikte değerlendiren limit eşikleri aşıldığında sistem kendi başına çekim yavaşlatma veya transfer durdurma alabilir mi? Yanlış alarm ile müşteri paniği başlatma riski ile geç kalma kaynaklı varlık kaybı riski arasında `GREEN → YELLOW → RED_PENDING_APPROVAL → MITIGATED` durum makinesi ve insan onayı (human-in-the-loop) sınırları nasıl çizilecek? → **Karara bağlandı: [ADR-0004](decisions/0004-otomatik-aksiyon-ve-insan-onayi.md)** (yalnızca uyarılar otomatik; para hareketi/müşteri kısıtı içeren her aksiyon `PENDING_APPROVAL` ile insan kararına bağlı, onay bile icra etmez).
-4. **ADR #5 & #6 — VaR / ES / EWMA Seçimi ve Kriz Korelasyonu → 1 Varsayımı (Hafta 4 & 6):** Kalın kuyruklu (fat-tailed) kripto getirilerinde parametrik VaR'ın zayıflıkları, EWMA volatilite (`lambda`) kalibrasyonu ve normal günlerde düşük korelasyonlu görünen varlıkların kriz anında `ρ → 1` davranışı göstermesi karşısında Expected Shortfall ve stres testlerinin rolü ne olacak? → **Karara bağlandı:** [ADR-0005](decisions/0005-var-yontemi-ve-kripto-kalibrasyonu.md) (VaR/ES/EWMA) ve [ADR-0006](decisions/0006-stres-altinda-korelasyon.md) (stres altında `ρ → 1`, saatlik stres motoru).
-5. **ADR #7 — AI Agent Tool-Use Yetki Sınırları (Hafta 7):** LLM halüsinasyonu veya hatalı yorum riskine karşı agent'a verilecek salt-okunur araç kümesinin (`get_exposure`, `get_limit_breach`, `get_price_history`, `get_news`) şeması, deterministik sayıların sistemden gelip yorumun AI'dan üretilmesi garantisi ve icra (execution) yetkisinin kesin yasağı nasıl uygulanacak? → **Karara bağlandı: [ADR-0007](decisions/0007-ai-agent-yetki-siniri.md)** (yalnızca dört salt-okunur araç, veritabanı bağlantısı yok; nottaki her rakam araç çıktılarına karşı doğrulanır; notu model değil agent kodu `POST /internal/notes` ile kaydeder; senaryo önerileri uygulanmaz).
-6. **ADR #8 — Sentetik Kriz Emir Defteri ve Slippage Modeli (Hafta 4 & 6):** Geçmiş L2/L3 emir defteri verisi ücretli olduğu için (`Tardis.dev` kısıtı) kriz replay'lerinde ani derinlik daralması ve satış kayması (slippage) eğrisi nasıl parametrik olarak modellenecek ve varsayımları nasıl kalibre edilecek?
+| ADR | Soru | Durum | Karar Özeti |
+|---|---|---|---|
+| [ADR-0001](decisions/0001-fiyat-kaynagi-ve-manipulasyon-korumasi.md) | Çoklu borsa medyan fiyat ve outlier filtresi | **Karara bağlandı** | Birden fazla kaynaktan medyan fiyat, sapma eşiğiyle aykırı değer reddi; delist pariteler `data.binance.vision` arşivinden beslenir. |
+| [ADR-0002](decisions/0002-streaming-ve-periyodik-metrikler.md) | Streaming vs. periyodik hesaplama sınırı | **Karara bağlandı** | Net pozisyon, MTM, LCR ve karşı taraf metrikleri epoch başına streaming; VaR/ES/EWMA ve stres saatlik periyodik çalışır. |
+| [ADR-0003](decisions/0003-ledger-tutarlilik-ve-degerleme.md) | Ledger tutarlılığı ve çoklu varlık değerlemesi | **Karara bağlandı** | Değişmez, orijinal birimde `NUMERIC(36,18)` çift taraflı defter; TL değerleme ayrı MTM katmanında. |
+| [ADR-0004](decisions/0004-otomatik-aksiyon-ve-insan-onayi.md) | Otomatik aksiyon vs. insan onayı | **Karara bağlandı** | Yalnızca uyarılar otomatik; para hareketi/müşteri kısıtı içeren her aksiyon `PENDING_APPROVAL` ile insan kararına bağlı, onay bile icra etmez. |
+| [ADR-0005](decisions/0005-var-yontemi-ve-kripto-kalibrasyonu.md) | VaR / ES / EWMA seçimi ve kripto kalibrasyonu | **Karara bağlandı** | %99 1 günlük tarihsel, parametrik ve EWMA VaR birlikte; kalın kuyruk için Expected Shortfall raporlanır. |
+| [ADR-0006](decisions/0006-stres-altinda-korelasyon.md) | Kriz anında korelasyon varsayımı | **Karara bağlandı** | Stres senaryolarında `ρ → 1`; saatlik stres motoru ve `stress.worst_loss_to_equity` limiti. |
+| [ADR-0007](decisions/0007-ai-agent-yetki-siniri.md) | AI agent yetki sınırı | **Karara bağlandı** | Dört salt-okunur araç, veritabanı bağlantısı yok; rakamlar deterministik doğrulanır; notu agent kodu `POST /internal/notes` ile kaydeder; senaryo önerileri uygulanmaz. |
+| [ADR-0008](decisions/0008-sentetik-likidite-ve-slippage.md) | Sentetik kriz emir defteri ve slippage | **Karara bağlandı** | Parametrik sentetik derinlik ve likidite çarpanı ile slippage; Hafta 6 kalibrasyonu. |
+
+---
+
+## 8. Hafta 8 Gerçekleme Özeti, Operasyonel Sınırlar ve Bilerek Ertelenenler
+
+### 8.1 API (`api/`)
+
+- **Gerçek zamanlı akış:** `GET /stream`, Redis'ten tüketici grubu kullanmadan `XREAD` ile okuyup SSE olarak iletir; `Last-Event-ID` ile kaldığı yerden devam eder ve geri dönüşte PostgreSQL anlık görüntüsüne düşer (snapshot fallback).
+- **Yeni okuma uçları:** `GET /risk/counterparty`, `GET /risk/stress`, `GET /transfers/in-transit`; ayrıca CORS yapılandırması.
+- **Yazma sınırı:** Bağlantılar PostgreSQL tarafında `default_transaction_read_only=on` ile açılır; yalnızca iki sabit yazma tutamacı vardır (`POST /actions/{id}/decision` ve `POST /internal/notes`).
+
+### 8.2 Dashboard (`dashboard/`)
+
+`Next.js` (TypeScript) canlı risk terminali: bilanço, MTM, Kripto LCR ve `OVERDUE` yoldaki transferler, VaR/ES, stres senaryoları, limit matrisi ve insan onayı modalı, AI risk notları ile araç çağrısı denetim izi, `/health` gözlemlenebilirliği.
+
+### 8.3 Paketleme
+
+`docker compose up --build` tüm yığını tek komutla ayağa kaldırır: `postgres`, `redis`, `bootstrap` (migrasyonlar + hesap planı), `api`, `ledger-writer`, `risk-engine`, `limit-engine`, `agent-runner` ve `dashboard` (`http://localhost:3000`). `--profile demo` ile FTX simülatörü (`simulator-ftx`) eklenir. Hızlı yerel demo için `scripts/run_demo.py` kullanılır. Ayrıntılar [README.md](../README.md) ve [DEMO_SCRIPT.md](DEMO_SCRIPT.md) içindedir.
+
+### 8.4 Backtest (Hafta 6) — Dürüst Durum
+
+Backtest paketinin **kodu ve testleri hazırdır**: kriz replay harness'ı (`backtest/replay.py`), VaR backtest modülleri (`backtest/var_backtest.py`: Kupiec POF, Basel trafik ışığı), ölçüm (`backtest/measures.py`), rapor/grafik üreticileri ve `tests/test_backtest.py` içindeki 15 test. Buna karşılık çok senaryolu tam kriz raporu (`backtest/results.md`) ve grafikler (`backtest/charts/*.png`) **kullanıcı kararıyla bilinçli olarak ertelenmiştir**; üretilmemiştir. Bu nedenle §2'deki "FTX'te çöküşten ≥ 24 saat önce `YELLOW`" ve "%99 VaR backtest tutarlılığı" ölçütleri **bu sürümde ölçülmüş ve kanıtlanmış değildir**; bu dokümanda hiçbir alarm zamanı veya VaR aşım sayısı raporlanmaz. Ayrıntı ve devam komutu: [backtest/DURUM.md](../backtest/DURUM.md).
+
+### 8.5 Diğer Sınırlar
+
+- Platform bir simülasyondur; gerçek para hareketi, blokzincir imzalama veya banka entegrasyonu yoktur (§3).
+- AI agent'ın gerçek model notları `ANTHROPIC_API_KEY` gerektirir; `--llm offline` anahtarsız şablon not üretir.
+- Haber listesi elle derlenmiştir (`config/news/`); senaryo önerileri `config/stress_scenarios.yaml`'a otomatik yazılmaz.
